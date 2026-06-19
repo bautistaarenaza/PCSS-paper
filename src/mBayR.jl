@@ -237,7 +237,8 @@ function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
   n::Int, ρ::AbstractMatrix{Float64}, γ::Float64;
   ws::ADMMWorkspace=ADMMWorkspace(I - R0),
   solution_tol::Float64=2.0^-10,
-  R_update_tol::Float64=2.0^-4 * sqrt(log(size(ρ, 1))),
+  # R_update_tol::Float64=2.0^-4 * sqrt(log(size(ρ, 1))),
+  R_update_tol::Float64=2.0^-7,
   max_iter::Int=ceil(Int, 2^4 * sqrt(size(ρ, 1))),
   monitor_obj::Bool=false)
   p = size(ρ, 1)
@@ -284,7 +285,7 @@ function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
                 abs(η - old_η) < solution_tol
     if monitor_obj
       new_obj = log_posterior(λ, R, η, n, ρ, γ)
-      converged &= abs(new_obj - obj) < solution_tol
+      converged &= abs(new_obj - obj) < solution_tol * max(1.0, abs(obj))
       obj = new_obj
     end
   end
@@ -299,81 +300,90 @@ end
 #     n·L_n² − 4log p + loglog p  ⇒  Gumbel,  CDF exp(−(8π)^{−1/2}e^{−y/2}),
 # whose q-quantile inverts to
 #     ρ_max(q) = √( [−log(8π) − 2log(−log q) + 4log p − loglog p] / n ).
-# Then γ ≈ (n−1)·ρ_max(q) thresholds spurious correlations, floored at
-# 1 + 1/α.  (Asymptotic in (n, p); the radicand is clamped at 0 and the
+# Then γ ≈ (n−1)·ρ_max(q) thresholds spurious correlations.
+# (Asymptotic in (n, p); the radicand is clamped at 0 and the
 # correlation at 1 for robustness at small p / small q.)
 # ---------------------------------------------------------------------
-function γ_p(n::Int, p::Int, q::Float64, α::Float64)
+function γ_q(n::Int, p::Int, q::Float64)
   radicand = -log(8 * π) - 2 * log(-log(q)) + 4 * log(p) - log(log(p))
-  ρmax_p = sqrt(max(0.0, radicand) / n)
-  g_p = (n - 1) * min(1.0, ρmax_p)
-  g_α = 1 + 1 / α
-  return max(g_α, g_p)
+  ρmax_q = sqrt(max(0.0, radicand) / n)
+  g_q = (n - 1) * min(1.0, ρmax_q)
+  return g_q
 end
 
 # ---------------------------------------------------------------------
 # Entry point.  Fits the estimator along a γ-continuation path (anneal
-# from γ_lo up to the target γ), reusing ONE warm-started ADMM workspace
+# from γ0 up to the target γ), reusing ONE warm-started ADMM workspace
 # across all stages, then unstandardizes the scales.
 #
 #   X       : n × p data matrix
-#   γ       : penalty strength; if `nothing`, chosen by γ_p(n,p,q,α)
-#   q, α    : percentile / level for the data-driven γ
+#   γ       : penalty strength; if `nothing`, chosen by γ_q(n, p, q)
+#   q       : upper quantile for the data-driven γ (default 0.99)
 #   n_path  : number of continuation stages (n_path = 1 ⇒ no ramp: fit directly
 #             at the target γ — most useful together with a warm start)
-#   γ_lo    : starting penalty of the path
-#   R0      : initial partial-correlation matrix (warm start); zero diagonal
-#   λ0      : initial scales (correlation scale); defaults to √(1−1/n)
+#   γ0      : starting penalty of the path
 #   Ω0      : initial precision (correlation scale).  If given, it is decomposed
-#             into λ0 = √diag(Ω0) and R0ᵢⱼ = −Ω0ᵢⱼ/√(Ω0ᵢᵢΩ0ⱼⱼ) and TAKES
-#             PRECEDENCE over R0/λ0.  This is the natural hook for a GLASSO (or
-#             other precision-valued) warm start.  If no warm start is given,
-#             falls back to the diagonal solution (λ = √(1−1/n), R = 0, Θ = I).
+#             into λ0 = √diag(Ω0) and R0ᵢⱼ = −Ω0ᵢⱼ/√(Ω0ᵢᵢΩ0ⱼⱼ).
+#             If no warm start is given, the diagonal solution is first fit at γ0
+#             (λ = √(1−1/n), R = 0, Θ = I) to seed a non-degenerate point.
+#   diag_cmp: if true, reject the fit in favour of the diagonal model whenever it
+#             fails to beat it in log-posterior (off by default).
 # Returns (lambda, R, eta, gamma).
 # ---------------------------------------------------------------------
-function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99, α::Float64=0.02;
-  n_path::Int=2^3, γ_lo::Float64=exp(-1.0),
-  R0=nothing, λ0=nothing, Ω0=nothing)
+function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
+  n_path::Int=1, γ0::Float64=exp(-1.0), Ω0=nothing, diag_cmp::Bool=false)
   n, p = size(X)
   ρ = Symmetric(cor(X))
 
-  γfull::Float64 = isnothing(γ) ? γ_p(n, p, q, α) : Float64(γ)
+  γfull::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
 
-  # initial state.  Default: diagonal (λ = √(1−1/n), R = 0, Θ = I).  A warm
-  # start may be given as a precision Ω0 (decomposed into scales + partials),
-  # or directly as λ0 and/or R0.  Ω0 takes precedence when supplied.
+  # initial state.  A warm start may be given as a precision Ω0 (standardized
+  # scale), decomposed into scales + partial correlations.  Otherwise start from
+  # the diagonal solution.
   if Ω0 !== nothing
     Ω = Matrix{Float64}(Ω0)
     d = sqrt.(diag(Ω))                            # λᵢ = √Ωᵢᵢ
     λ = copy(d)
     R = -Ω ./ (d * d')                            # Rᵢⱼ = −Ωᵢⱼ/√(Ωᵢᵢ Ωⱼⱼ)
+    R[diagind(R)] .= 0.0                          # unit-diagonal Θ ⇒ zero-diagonal R
+    η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
   else
-    λ = λ0 === nothing ? sqrt(1 - 1 / n) .* ones(p) : Vector{Float64}(λ0)
-    R = R0 === nothing ? zeros(p, p) : Matrix{Float64}(R0)
+    λ = sqrt(1 - 1 / n) .* ones(p)
+    R = zeros(p, p)
+    η = 2.0^-20
   end
-  R[diagind(R)] .= 0.0                              # unit-diagonal Θ ⇒ zero-diagonal R
-  η = 0.0
-  # diag_obj = log_posterior(λ, R, η, n, ρ, γfull)   # (only used by the disabled safeguard below)
 
   # one ADMM workspace, warm-started across every continuation stage
   ws = ADMMWorkspace(I - R)
 
+  # from the diagonal start, first establish a non-degenerate point at γ0 (a
+  # direct high-γ fit from R = 0 might stay stuck at the empty fixed point)
+  if Ω0 === nothing
+    λ, R, η = train(λ, R, η, n, ρ, γ0; ws=ws)
+  end
+
+  diag_obj = diag_cmp ? log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γfull) : 0.0
+
   # γ-continuation: small γ is nearly convex (heavy slab); annealing up keeps
   # the iterate in the basin and tracks it to the target γ.  n_path = 1 fits
   # directly at γfull (no ramp) — most useful with a warm start.
-  γpath = n_path == 1 ? [γfull] : exp.(LinRange(log(γ_lo), log(γfull), n_path))
+  γpath = n_path == 1 ? [γfull] : exp.(LinRange(log(γ0), log(γfull), n_path))
   for γi in γpath
     η = count(!iszero, R) / (p * (p - 1))         # support fraction
     η = clamp(η, 2.0^-20, 1 - 2.0^-20)
     λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
   end
 
-  # safeguard DISABLED for now (was discarding the fit to R = 0 whenever the
-  # penalized posterior at γfull failed to beat the empty model — a recall
-  # sink at large γ).  Re-enable by uncommenting this block and `diag_obj`.
-  # if log_posterior(λ, R, η, n, ρ, γfull) < diag_obj
-  #     λ = sqrt(1 - 1 / n) .* ones(p); R = zeros(p, p); η = 0.0
-  # end
+  # safeguard (opt-in): fall back to the diagonal model if the fit does not beat
+  # it (or yields a non-PD Θ, i.e. a non-finite objective)
+  if diag_cmp
+    obj_fit = log_posterior(λ, R, η, n, ρ, γfull)
+    if !isfinite(obj_fit) || obj_fit < diag_obj
+      λ = sqrt(1 - 1 / n) .* ones(p)
+      R = zeros(p, p)
+      η = 0.0
+    end
+  end
 
   # back to data scale (λ was on the standardized/correlation scale)
   λ ./= std.(eachcol(X), corrected=false)
