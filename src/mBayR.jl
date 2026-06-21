@@ -16,16 +16,6 @@ module mBayR
 #   Σ̂  : M-step data  Σ̂ = Λ ρ Λ
 #   γ  : slab inverse-scale (penalty strength);  γ̃ = γ/(1−e^{−γ})
 #
-# Performance notes (math is unchanged from the reference EM/ADMM):
-#   * one ADMMWorkspace is reused across ALL γ-path stages and M-steps,
-#     so every weighted-glasso solve is warm-started (Θ, A, β persist);
-#   * the symmetric eigensolve reuses a preallocated LAPACK workspace
-#     (FastLapackInterface.HermitianEigenWs + syevr!) — no per-sweep
-#     allocation of eigenvalue/eigenvector arrays;
-#   * the per-iteration logdet is dropped from the EM convergence test
-#     (stop on (λ, support, η) stability); pass monitor_obj=true to
-#     restore the original objective-based criterion.
-#
 # Dependencies: LinearAlgebra, Statistics, FastLapackInterface.
 # =====================================================================
 
@@ -285,7 +275,7 @@ function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
                 abs(η - old_η) < solution_tol
     if monitor_obj
       new_obj = log_posterior(λ, R, η, n, ρ, γ)
-      converged &= abs(new_obj - obj) < solution_tol * max(1.0, abs(obj))
+      converged &= abs(new_obj - obj) < solution_tol * max(1, abs(obj))
       obj = new_obj
     end
   end
@@ -321,7 +311,8 @@ end
 #   q       : upper quantile for the data-driven γ (default 0.99)
 #   n_path  : number of continuation stages (n_path = 1 ⇒ no ramp: fit directly
 #             at the target γ — most useful together with a warm start)
-#   γ0      : starting penalty of the path
+#   γ0      : starting penalty of the path; if `nothing`, defaults to the
+#             convexity edge √(2n) (capped at γend)
 #   Ω0      : initial precision (correlation scale).  If given, it is decomposed
 #             into λ0 = √diag(Ω0) and R0ᵢⱼ = −Ω0ᵢⱼ/√(Ω0ᵢᵢΩ0ⱼⱼ).
 #             If no warm start is given, the diagonal solution is first fit at γ0
@@ -331,11 +322,18 @@ end
 # Returns (lambda, R, eta, gamma).
 # ---------------------------------------------------------------------
 function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
-  n_path::Int=1, γ0::Float64=exp(-1.0), Ω0=nothing, diag_cmp::Bool=false)
+  n_path::Int=1, γ0=nothing, Ω0=nothing, diag_cmp::Bool=false)
   n, p = size(X)
   ρ = Symmetric(cor(X))
 
-  γfull::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
+  γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
+
+  # default path start: the convexity edge γ ≈ √(2n).  The mixture-Laplace
+  # penalty is concave with curvature ≥ −γ²/4 (peak at the spike/slab threshold,
+  # for any η); the loss is ½n-strongly convex at Θ = I; so the objective is
+  # convex while γ²/4 ≤ ½n, i.e. γ ≤ √(2n).  Starting there anchors the
+  # continuation at the largest γ with a unique minimum (capped at γend).
+  γini::Float64 = isnothing(γ0) ? min(sqrt(2 * n), γend) : Float64(γ0)
 
   # initial state.  A warm start may be given as a precision Ω0 (standardized
   # scale), decomposed into scales + partial correlations.  Otherwise start from
@@ -356,28 +354,28 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
   # one ADMM workspace, warm-started across every continuation stage
   ws = ADMMWorkspace(I - R)
 
-  # from the diagonal start, first establish a non-degenerate point at γ0 (a
-  # direct high-γ fit from R = 0 might stay stuck at the empty fixed point)
-  if Ω0 === nothing
-    λ, R, η = train(λ, R, η, n, ρ, γ0; ws=ws)
+  # a single high-γ fit from the diagonal stays stuck at the empty fixed point,
+  # so the diagonal start needs at least a 2-stage ramp (γini → γend); a warm
+  # start (Ω0) needs no such ramp.
+  if Ω0 === nothing && n_path < 2
+    n_path = 2
   end
 
-  diag_obj = diag_cmp ? log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γfull) : 0.0
+  diag_obj = diag_cmp ? log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γend) : 0.0
 
   # γ-continuation: small γ is nearly convex (heavy slab); annealing up keeps
   # the iterate in the basin and tracks it to the target γ.  n_path = 1 fits
-  # directly at γfull (no ramp) — most useful with a warm start.
-  γpath = n_path == 1 ? [γfull] : exp.(LinRange(log(γ0), log(γfull), n_path))
+  # directly at γend (no ramp) — most useful with a warm start.
+  γpath = n_path == 1 ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
   for γi in γpath
-    η = count(!iszero, R) / (p * (p - 1))         # support fraction
-    η = clamp(η, 2.0^-20, 1 - 2.0^-20)
+    η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
     λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
   end
 
   # safeguard (opt-in): fall back to the diagonal model if the fit does not beat
   # it (or yields a non-PD Θ, i.e. a non-finite objective)
   if diag_cmp
-    obj_fit = log_posterior(λ, R, η, n, ρ, γfull)
+    obj_fit = log_posterior(λ, R, η, n, ρ, γend)
     if !isfinite(obj_fit) || obj_fit < diag_obj
       λ = sqrt(1 - 1 / n) .* ones(p)
       R = zeros(p, p)
@@ -387,7 +385,7 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
 
   # back to data scale (λ was on the standardized/correlation scale)
   λ ./= std.(eachcol(X), corrected=false)
-  return (lambda=λ, R=R, eta=η, gamma=γfull)
+  return (lambda=λ, R=R, eta=η, gamma=γend)
 end
 
 end # module
