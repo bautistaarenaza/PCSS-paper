@@ -226,7 +226,7 @@ end
 function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
   n::Int, ρ::AbstractMatrix{Float64}, γ::Float64;
   ws::ADMMWorkspace=ADMMWorkspace(I - R0),
-  solution_tol::Float64=2.0^-10,
+  solution_tol::Float64=2.0^-14,
   # R_update_tol::Float64=2.0^-4 * sqrt(log(size(ρ, 1))),
   R_update_tol::Float64=2.0^-7,
   max_iter::Int=ceil(Int, 2^4 * sqrt(size(ρ, 1))),
@@ -302,79 +302,78 @@ function γ_q(n::Int, p::Int, q::Float64)
 end
 
 # ---------------------------------------------------------------------
-# Entry point.  Fits the estimator along a γ-continuation path (anneal
-# from γ0 up to the target γ), reusing ONE warm-started ADMM workspace
-# across all stages, then unstandardizes the scales.
+# Entry point.  Fits the estimator twice along a γ-continuation path
+# (anneal from γ0 up to the target γ) and keeps whichever fit attains the
+# higher log-posterior at γend:
+#   • n_path = 1 : no ramp — fit directly at γend (most useful with a warm start);
+#   • n_path = 2 : a 2-stage continuation γini → γend.
 #
 #   X       : n × p data matrix
 #   γ       : penalty strength; if `nothing`, chosen by γ_q(n, p, q)
 #   q       : upper quantile for the data-driven γ (default 0.99)
-#   n_path  : number of continuation stages (n_path = 1 ⇒ no ramp: fit directly
-#             at the target γ — most useful together with a warm start)
-#   γ0      : starting penalty of the path; if `nothing`, defaults to the
-#             convexity edge √(2n) (capped at γend)
+#   γ0      : starting penalty of the continuation; if `nothing`, defaults to
+#             √n (capped at γend).  Used only by the n_path = 2 fit.
 #   Ω0      : initial precision (correlation scale).  If given, it is decomposed
 #             into λ0 = √diag(Ω0) and R0ᵢⱼ = −Ω0ᵢⱼ/√(Ω0ᵢᵢΩ0ⱼⱼ).
-#             If no warm start is given, the diagonal solution is first fit at γ0
-#             (λ = √(1−1/n), R = 0, Θ = I) to seed a non-degenerate point.
-#   diag_cmp: if true, reject the fit in favour of the diagonal model whenever it
-#             fails to beat it in log-posterior (off by default).
+#             If no warm start is given, both fits start from the diagonal point
+#             (λ = √(1−1/n), R = 0, Θ = I).
+#   diag_cmp: if true, reject the winning fit in favour of the diagonal model
+#             whenever it fails to beat it in log-posterior (off by default).
 # Returns (lambda, R, eta, gamma).
 # ---------------------------------------------------------------------
 function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
-  n_path::Int=1, γ0=nothing, Ω0=nothing, diag_cmp::Bool=false)
+  γ0=nothing, Ω0=nothing, diag_cmp::Bool=false)
   n, p = size(X)
   ρ = Symmetric(cor(X))
 
   γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
+  γini::Float64 = isnothing(γ0) ? min(sqrt(n), γend) : Float64(γ0)
 
-  # default path start: the convexity edge γ ≈ √(2n).  The mixture-Laplace
-  # penalty is concave with curvature ≥ −γ²/4 (peak at the spike/slab threshold,
-  # for any η); the loss is ½n-strongly convex at Θ = I; so the objective is
-  # convex while γ²/4 ≤ ½n, i.e. γ ≤ √(2n).  Starting there anchors the
-  # continuation at the largest γ with a unique minimum (capped at γend).
-  γini::Float64 = isnothing(γ0) ? min(sqrt(2 * n), γend) : Float64(γ0)
-
-  # initial state.  A warm start may be given as a precision Ω0 (standardized
-  # scale), decomposed into scales + partial correlations.  Otherwise start from
-  # the diagonal solution.
+  # shared initial state (standardized/correlation scale).  A warm start may be
+  # given as a precision Ω0, decomposed into scales + partial correlations;
+  # otherwise both fits start from the diagonal solution.
   if Ω0 !== nothing
     Ω = Matrix{Float64}(Ω0)
     d = sqrt.(diag(Ω))                            # λᵢ = √Ωᵢᵢ
-    λ = copy(d)
-    R = -Ω ./ (d * d')                            # Rᵢⱼ = −Ωᵢⱼ/√(Ωᵢᵢ Ωⱼⱼ)
-    R[diagind(R)] .= 0.0                          # unit-diagonal Θ ⇒ zero-diagonal R
-    η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
+    λ0 = copy(d)
+    R0 = -Ω ./ (d * d')                           # Rᵢⱼ = −Ωᵢⱼ/√(Ωᵢᵢ Ωⱼⱼ)
+    R0[diagind(R0)] .= 0.0                        # unit-diagonal Θ ⇒ zero-diagonal R
   else
-    λ = sqrt(1 - 1 / n) .* ones(p)
-    R = zeros(p, p)
-    η = 2.0^-20
+    λ0 = sqrt(1 - 1 / n) .* ones(p)
+    R0 = zeros(p, p)
   end
 
-  # one ADMM workspace, warm-started across every continuation stage
-  ws = ADMMWorkspace(I - R)
-
-  # a single high-γ fit from the diagonal stays stuck at the empty fixed point,
-  # so the diagonal start needs at least a 2-stage ramp (γini → γend); a warm
-  # start (Ω0) needs no such ramp.
-  if Ω0 === nothing && n_path < 2
-    n_path = 2
-  end
-
-  diag_obj = diag_cmp ? log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γend) : 0.0
-
-  # γ-continuation: small γ is nearly convex (heavy slab); annealing up keeps
-  # the iterate in the basin and tracks it to the target γ.  n_path = 1 fits
-  # directly at γend (no ramp) — most useful with a warm start.
-  γpath = n_path == 1 ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
-  for γi in γpath
+  # run one continuation fit at a given number of stages, from the shared
+  # (λ0, R0); each fit gets its own warm-started ADMM workspace so the two
+  # solves do not interfere.
+  function run_fit(n_path::Int)
+    λ = copy(λ0)
+    R = copy(R0)
     η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
-    λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
+    ws = ADMMWorkspace(I - R)
+    γpath = n_path == 1 ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
+    for γi in γpath
+      η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
+      λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
+    end
+    return λ, R, η
   end
 
-  # safeguard (opt-in): fall back to the diagonal model if the fit does not beat
-  # it (or yields a non-PD Θ, i.e. a non-finite objective)
+  # two fits: no ramp (n_path = 1) vs. a 2-stage γ-continuation (n_path = 2);
+  # keep whichever attains the higher log-posterior at γend.  A non-PD Θ yields
+  # a non-finite objective, treated as −∞ so a degenerate fit never wins.
+  λ1, R1, η1 = run_fit(1)
+  λ2, R2, η2 = run_fit(2)
+  obj1 = log_posterior(λ1, R1, η1, n, ρ, γend)
+  obj2 = log_posterior(λ2, R2, η2, n, ρ, γend)
+  s1 = isfinite(obj1) ? obj1 : -Inf
+  s2 = isfinite(obj2) ? obj2 : -Inf
+  λ, R, η = s1 ≥ s2 ? (λ1, R1, η1) : (λ2, R2, η2)
+
+  # safeguard (opt-in): fall back to the diagonal model if the winning fit does
+  # not beat it (or yields a non-PD Θ, i.e. a non-finite objective)
   if diag_cmp
+    diag_obj = log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γend)
     obj_fit = log_posterior(λ, R, η, n, ρ, γend)
     if !isfinite(obj_fit) || obj_fit < diag_obj
       λ = sqrt(1 - 1 / n) .* ones(p)
@@ -389,4 +388,3 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
 end
 
 end # module
-
