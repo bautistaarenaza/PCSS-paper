@@ -226,11 +226,11 @@ end
 function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
   n::Int, ρ::AbstractMatrix{Float64}, γ::Float64;
   ws::ADMMWorkspace=ADMMWorkspace(I - R0),
-  solution_tol::Float64=2.0^-10,
+  solution_tol::Float64=2.0^-12,
   # R_update_tol::Float64=2.0^-4 * sqrt(log(size(ρ, 1))),
   R_update_tol::Float64=2.0^-7,
   max_iter::Int=ceil(Int, 2^4 * sqrt(size(ρ, 1))),
-  monitor_obj::Bool=false)
+  monitor_obj::Bool=true)
   p = size(ρ, 1)
   L = 0.5 * p * (p - 1)
 
@@ -322,18 +322,12 @@ end
 # Returns (lambda, R, eta, gamma).
 # ---------------------------------------------------------------------
 function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
-  n_path::Int=1, γ0=nothing, Ω0=nothing, diag_cmp::Bool=false)
+  n_path::Int=2, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true)
   n, p = size(X)
   ρ = Symmetric(cor(X))
 
   γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
-
-  # default path start: the convexity edge γ ≈ √(2n).  The mixture-Laplace
-  # penalty is concave with curvature ≥ −γ²/4 (peak at the spike/slab threshold,
-  # for any η); the loss is ½n-strongly convex at Θ = I; so the objective is
-  # convex while γ²/4 ≤ ½n, i.e. γ ≤ √(2n).  Starting there anchors the
-  # continuation at the largest γ with a unique minimum (capped at γend).
-  γini::Float64 = isnothing(γ0) ? min(sqrt(2 * n), γend) : Float64(γ0)
+  γini::Float64 = isnothing(γ0) ? min(sqrt(n), γend) : Float64(γ0)
 
   # initial state.  A warm start may be given as a precision Ω0 (standardized
   # scale), decomposed into scales + partial correlations.  Otherwise start from
@@ -353,13 +347,6 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
 
   # one ADMM workspace, warm-started across every continuation stage
   ws = ADMMWorkspace(I - R)
-
-  # a single high-γ fit from the diagonal stays stuck at the empty fixed point,
-  # so the diagonal start needs at least a 2-stage ramp (γini → γend); a warm
-  # start (Ω0) needs no such ramp.
-  if Ω0 === nothing && n_path < 2
-    n_path = 2
-  end
 
   diag_obj = diag_cmp ? log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γend) : 0.0
 
