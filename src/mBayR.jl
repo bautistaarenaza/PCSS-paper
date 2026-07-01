@@ -295,10 +295,16 @@ end
 # correlation at 1 for robustness at small p / small q.)
 # ---------------------------------------------------------------------
 function γ_q(n::Int, p::Int, q::Float64)
+  L = p * (p - 1) / 2
   radicand = -log(8 * π) - 2 * log(-log(q)) + 4 * log(p) - log(log(p))
   ρmax_q = sqrt(max(0.0, radicand) / n)
-  g_q = (n - 1) * min(1.0, ρmax_q)
-  return g_q
+  if ρmax_q < 1
+    g_local = (n - 1) * ρmax_q
+    g_single = (1 - ρmax_q^2)^(1 - n / 2) / (ℯ * L)
+    return max(g_local, g_single)
+  else
+    return Inf
+  end
 end
 
 # ---------------------------------------------------------------------
@@ -322,11 +328,16 @@ end
 # Returns (lambda, R, eta, gamma).
 # ---------------------------------------------------------------------
 function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
-  n_path::Int=2, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true)
+  n_path::Int=8, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true)
   n, p = size(X)
   ρ = Symmetric(cor(X))
 
   γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
+  if !isfinite(γend)
+    λ = sqrt(1 - 1 / n) .* ones(p)
+    λ ./= std.(eachcol(X), corrected=false)
+    return (lambda=λ, R=zeros(p, p), eta=0.0, gamma=γend)
+  end
   γini::Float64 = isnothing(γ0) ? min(sqrt(n), γend) : Float64(γ0)
 
   # initial state.  A warm start may be given as a precision Ω0 (standardized
