@@ -342,19 +342,18 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
 
   # initial state.  A warm start may be given as a precision Ω0 (standardized
   # scale), decomposed into scales + partial correlations.  Otherwise start from
-  # the diagonal solution.
+  # the diagonal solution. η always starts close to zero
   if Ω0 !== nothing
     Ω = Matrix{Float64}(Ω0)
     d = sqrt.(diag(Ω))                            # λᵢ = √Ωᵢᵢ
     λ = copy(d)
     R = -Ω ./ (d * d')                            # Rᵢⱼ = −Ωᵢⱼ/√(Ωᵢᵢ Ωⱼⱼ)
     R[diagind(R)] .= 0.0                          # unit-diagonal Θ ⇒ zero-diagonal R
-    η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
   else
     λ = sqrt(1 - 1 / n) .* ones(p)
     R = zeros(p, p)
-    η = 2.0^-20
   end
+  η = 2.0^-20
 
   # one ADMM workspace, warm-started across every continuation stage
   ws = ADMMWorkspace(I - R)
