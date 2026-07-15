@@ -24,7 +24,7 @@ using LinearAlgebra.LAPACK: syevr!
 using Statistics: cor, std
 using FastLapackInterface: HermitianEigenWs
 
-export mBayR_fit
+export mBayR_fit, mBayR_bic
 
 # ---------------------------------------------------------------------
 # Spike-and-slab responsibility  σ_η(r) = P(edge | r)
@@ -338,7 +338,7 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
     λ ./= std.(eachcol(X), corrected=false)
     return (lambda=λ, R=zeros(p, p), eta=0.0, gamma=γend)
   end
-  γini::Float64 = isnothing(γ0) ? min(sqrt(n), γend) : Float64(γ0)
+  γini::Float64 = isnothing(γ0) ? sqrt(n) : Float64(γ0)
 
   # initial state.  A warm start may be given as a precision Ω0 (standardized
   # scale), decomposed into scales + partial correlations.  Otherwise start from
@@ -363,7 +363,7 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
   # γ-continuation: small γ is nearly convex (heavy slab); annealing up keeps
   # the iterate in the basin and tracks it to the target γ.  n_path = 1 fits
   # directly at γend (no ramp) — most useful with a warm start.
-  γpath = n_path == 1 ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
+  γpath = (n_path == 1 || γini > γend) ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
   for γi in γpath
     η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
     λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
@@ -385,5 +385,105 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
   return (lambda=λ, R=R, eta=η, gamma=γend)
 end
 
-end # module
+# ---------------------------------------------------------------------
+# BIC of a fitted correlation-scale precision Ω = Λ(I−R)Λ against ρ.
+# Up to an additive constant that is the same for every γ (same X, n, p),
+# the Gaussian log-likelihood is
+#     ℓ = (n/2)[2 Σ log λ + logdet(I−R) − λ'(ρ∘(I−R))λ],
+# and the model dimension is the p diagonal scales plus the selected edges,
+#     k = p + #{(i,j): i<j, R_ij ≠ 0}.
+# Returns BIC = −2ℓ + k·log n (lower is better).  λ is on the correlation
+# scale (before the final rescale by the column std), so ℓ pairs with ρ.
+# A non-PD Θ = I−R (non-finite logdet) returns +Inf, so that γ is never
+# selected.  η is estimated jointly (EM), but it enters only the prior, not the
+# Gaussian likelihood ℓ, and at convergence it is the mean responsibility — a
+# function of R̂.  As one scalar present in every fit it would add the same cost
+# to every candidate, so it is excluded from k: it cannot change the argmin.
+# ---------------------------------------------------------------------
+function bic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
+  n::Int, ρ::AbstractMatrix{Float64})
+  p = length(λ)
+  Θ = I - R
+  ld = logdet(Θ)
+  isfinite(ld) || return Inf
+  ℓ = n * (sum(log, λ) + 0.5 * (ld - dot(λ, (ρ .* Θ) * λ)))
+  edges = 0
+  @inbounds for j in 2:p, i in 1:j-1
+    R[i, j] != 0 && (edges += 1)
+  end
+  return -2ℓ + (p + edges) * log(n)
+end
 
+# ---------------------------------------------------------------------
+# BIC γ-selection.  Fits the estimator at each γ on a grid and returns the
+# fit minimizing the BIC of `bic_score`.  Each candidate γ is fit from a cold
+# diagonal start with its own γ-continuation ramp, so the selected support is
+# not carried between candidates — the support is exactly the BIC penalty term,
+# so warm-starting across the grid would let an edge that entered at a small γ
+# inflate the dimension of every larger-γ fit.  ρ is formed once and reused.
+#
+# The default grid is log-spaced and brackets the extreme-value calibration
+# γ_q(n, p, q) by a multiplicative factor `span` in each direction (falling back
+# to the √(n log p) scale when γ_q is not finite).  BIC(γ) trades fit against
+# support and is U-shaped, so the grid is meant to straddle its minimum; pass
+# `γ_grid` to override with an explicit set of candidates.
+#
+#   q       : quantile anchoring the default grid (see γ_q)
+#   n_path  : continuation stages used to fit each candidate γ
+#   γ_grid  : explicit vector of candidate γ (overrides the default grid)
+#   K, span : number of grid points and multiplicative half-width of the default grid
+#   γ0      : start of each candidate's continuation ramp (default √n)
+# Returns (lambda, R, eta, gamma, bic, grid, bics).  `grid`/`bics` are the full
+# BIC profile, for diagnostics.  λ is returned on the data scale.
+# ---------------------------------------------------------------------
+function mBayR_bic(X::AbstractMatrix, q::Float64=0.99;
+  n_path::Int=8, γ_grid=nothing, K::Int=25, span::Float64=8.0, γ0=nothing)
+  n, p = size(X)
+  ρ = Symmetric(cor(X))
+  σ = std.(eachcol(X), corrected=false)
+
+  grid = if γ_grid !== nothing
+    sort!(collect(Float64, γ_grid))
+  else
+    a = γ_q(n, p, q)
+    a = isfinite(a) ? a : sqrt(n * log(p))
+    a .* exp.(LinRange(-log(span), log(span), K))
+  end
+
+  bics = Vector{Float64}(undef, length(grid))
+  bestbic = Inf
+  bestλ = sqrt(1 - 1 / n) .* ones(p)            # diagonal fallback if every fit is non-PD
+  bestR = zeros(p, p)
+  bestη = 0.0
+  bestγ = grid[1]
+
+  for (t, γend) in enumerate(grid)
+    γini = isnothing(γ0) ? min(sqrt(n), γend) : Float64(γ0)
+    λ = sqrt(1 - 1 / n) .* ones(p)              # cold diagonal start for this candidate
+    R = zeros(p, p)
+    η = 2.0^-20
+    ws = ADMMWorkspace(I - R)
+
+    γpath = n_path == 1 ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
+    for γi in γpath
+      η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
+      λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
+    end
+
+    b = bic_score(λ, R, n, ρ)                   # λ still on the correlation scale
+    bics[t] = b
+    if b < bestbic
+      bestbic = b
+      bestλ = copy(λ)
+      bestR = copy(R)
+      bestη = η
+      bestγ = γend
+    end
+  end
+
+  bestλ ./= σ                                   # back to data scale
+  return (lambda=bestλ, R=bestR, eta=bestη, gamma=bestγ, bic=bestbic,
+    grid=grid, bics=bics)
+end
+
+end # module

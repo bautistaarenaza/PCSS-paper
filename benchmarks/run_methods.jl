@@ -14,7 +14,8 @@
 #   :glasso_aic  GLASSO, L1 penalty α chosen per replicate by AIC  -> "GLASSO_AIC"
 #   :nr_and      nodewise regression (Meinshausen–Bühlmann), AND rule -> "NR_AND"
 #   :nr_or       nodewise regression (Meinshausen–Bühlmann), OR rule  -> "NR_OR"
-#   :mbayr       mBayR with default parameters                      -> "mBayR"
+#   :mbayr       mBayR, penalty from the γ_q quantile calibration   -> "mBayR_n<npath>_q<100q>"
+#   :mbayr_bic   mBayR, penalty chosen per replicate by BIC         -> "mBayR_BIC_n<npath>"
 #
 # GLASSO runs on the correlation matrix S = cor(X) (the standardization mBayR
 # uses internally), so the penalty is uniform across edges; the precision is
@@ -25,10 +26,15 @@
 # a symmetrized-coefficient R (zero off the kept edge set) so it slots into the
 # same precision/recall scoring, plus the per-node penalty it used.
 #
+# The two mBayR variants share the same output schema and differ only in how the
+# penalty γ is chosen (extreme-value quantile vs. BIC over a γ-grid).  Their
+# continuation-path length n_path is a method knob encoded in the PREFIX, so
+# runs at different n_path write to distinct files rather than colliding.
+#
 # Output (estimations/<PREFIX>_p<p>_<structure>.h5), one group per dataset group:
 #   group "<dataset_group>_fit", arrays per method's `fields` schema:
 #     GLASSO_*: lambda(p×M) R(L×M) alpha(M) score(M) edges(M)
-#     mBayR   : lambda(p×M) R(L×M) eta(M)   gamma(M)
+#     mBayR*  : lambda(p×M) R(L×M) eta(M)   gamma(M)    (γ_q and BIC variants)
 #     NR_*    : penalty(p×M) R(L×M) edges(M)
 #   + dataset descriptors (structure,p,degree,signal,n,m_edges,M,truth_group)
 #     and per-method settings.
@@ -40,6 +46,7 @@
 #   julia -t auto run_methods.jl                              # all methods, all data
 #   include("run_methods.jl"); run_methods()
 #   include("run_methods.jl"); run_methods(methods=[:glasso_bic, :glasso_aic])
+#   include("run_methods.jl"); run_methods(methods=[:mbayr, :mbayr_bic])  # both mBayR variants
 #   include("run_methods.jl"); run_methods(dims=[64], overwrite=true)
 # =====================================================================
 
@@ -224,9 +231,29 @@ glasso_attrs(crit) = Dict{String,Any}("method" => "GLASSO", "criterion" => Strin
   "n_alpha" => N_ALPHA, "alpha_lo_frac" => ALPHA_LO_FRAC,
   "glasso_abstol" => GLASSO_ABSTOL, "glasso_reltol" => GLASSO_RELTOL, "glasso_max_iter" => GLASSO_MAXITER)
 
-# ---- mBayR adapter (module loaded at top of file) ----
-function fit_mbayr(X, n, p, utri)
-  fit = mBayR_fit(X)               # all defaults
+# mBayR knobs (method-level).  n_path is the number of γ-continuation stages:
+# for the γ_q variant it ramps up to the single target γ; for the BIC variant it
+# is the ramp used to fit each candidate γ on the grid.  q is the upper quantile
+# of the extreme-value calibration the γ_q variant uses to pick γ (it does not
+# apply to the BIC variant, which selects γ by BIC).  These settings are encoded
+# in the method PREFIX (mBayR_n<npath>_q<100q>, mBayR_BIC_n<npath>) so different
+# settings write to distinct estimation files.
+const MBAYR_NPATH = 4            # γ_q variant: stages to the target γ
+const MBAYR_Q = 0.99           # γ_q variant: extreme-value quantile for γ
+const MBAYR_BIC_NPATH = 4        # BIC variant: stages per candidate γ
+
+# ---- mBayR adapters (module loaded at top of file) ----
+# γ_q variant: penalty from the extreme-value quantile calibration (mBayR_fit).
+function fit_mbayr(X, n, p, utri; n_path::Int=MBAYR_NPATH, q::Float64=MBAYR_Q)
+  fit = mBayR_fit(X, nothing, q; n_path=n_path)     # γ = nothing ⇒ data-driven γ_q(n, p, q)
+  R = [fit.R[i, j] for (i, j) in utri]
+  return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
+end
+
+# BIC variant: γ chosen by minimizing BIC over a γ-grid (mBayR_bic).  Returns the
+# same fields as the γ_q variant; `gamma` is the BIC-selected penalty.
+function fit_mbayr_bic(X, n, p, utri; n_path::Int=MBAYR_BIC_NPATH)
+  fit = mBayR_bic(X; n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
@@ -371,11 +398,15 @@ const METHODS = Dict{Symbol,Method}(
     (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:and)),
   :nr_or => Method("NR_OR", NR_FIELDS, nr_attrs(:or),
     (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:or)),
-  :mbayr => Method("mBayR", MBAYR_FIELDS, Dict{String,Any}("method" => "mBayR"),
+  :mbayr => Method("mBayR_n$(MBAYR_NPATH)_q$(Int(100 * MBAYR_Q))", MBAYR_FIELDS,
+    Dict{String,Any}("method" => "mBayR", "criterion" => "gamma_q", "n_path" => MBAYR_NPATH, "q" => MBAYR_Q),
     (X, n, p, utri) -> fit_mbayr(X, n, p, utri)),
+  :mbayr_bic => Method("mBayR_BIC_n$(MBAYR_BIC_NPATH)", MBAYR_FIELDS,
+    Dict{String,Any}("method" => "mBayR", "criterion" => "bic", "n_path" => MBAYR_BIC_NPATH),
+    (X, n, p, utri) -> fit_mbayr_bic(X, n, p, utri)),
 )
 
-const DEFAULT_METHODS = [:glasso_bic, :glasso_aic, :nr_and, :nr_or, :mbayr]
+const DEFAULT_METHODS = [:glasso_bic, :glasso_aic, :nr_and, :nr_or, :mbayr, :mbayr_bic]
 
 # =====================================================================
 # Generic per-method storage (allocate / fill / NaN-fill from the schema)
@@ -456,7 +487,7 @@ function print_method_line(prefix, prec, rec; nfail=0, cached=false)
   tag = cached ? "  (cached)" : (nfail > 0 ? @sprintf("  [nfail=%d]", nfail) : "")
   pstr = isnan(prec) ? "  -  " : @sprintf("%.3f", prec)
   rstr = isnan(rec) ? "  -  " : @sprintf("%.3f", rec)
-  @printf("   %-10s  precision %s   recall %s%s\n", prefix, pstr, rstr, tag)
+  @printf("   %-14s  precision %s   recall %s%s\n", prefix, pstr, rstr, tag)
 end
 
 # =====================================================================
