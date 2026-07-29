@@ -10,12 +10,12 @@
 # Methods are entries in the METHODS registry; adding one is writing a `fit`
 # adapter (X -> NamedTuple of estimates) and a `fields` schema, not forking the
 # harness.  The methods shipped here:
-#   :glasso_bic  GLASSO, L1 penalty α chosen per replicate by BIC  -> "GLASSO_BIC"
+#   :glasso_ebic  GLASSO, L1 penalty α chosen per replicate by eBIC  -> "GLASSO_eBIC"
 #   :glasso_aic  GLASSO, L1 penalty α chosen per replicate by AIC  -> "GLASSO_AIC"
 #   :nr_and      nodewise regression (Meinshausen–Bühlmann), AND rule -> "NR_AND"
 #   :nr_or       nodewise regression (Meinshausen–Bühlmann), OR rule  -> "NR_OR"
 #   :mbayr       mBayR, penalty from the γ_q quantile calibration   -> "mBayR_n<npath>_q<100q>"
-#   :mbayr_bic   mBayR, penalty chosen per replicate by BIC         -> "mBayR_BIC_n<npath>"
+#   :mbayr_ebic   mBayR, penalty chosen per replicate by eBIC         -> "mBayR_eBIC_n<npath>"
 #
 # GLASSO runs on the correlation matrix S = cor(X) (the standardization mBayR
 # uses internally), so the penalty is uniform across edges; the precision is
@@ -45,8 +45,8 @@
 # Usage:
 #   julia -t auto run_methods.jl                              # all methods, all data
 #   include("run_methods.jl"); run_methods()
-#   include("run_methods.jl"); run_methods(methods=[:glasso_bic, :glasso_aic])
-#   include("run_methods.jl"); run_methods(methods=[:mbayr, :mbayr_bic])  # both mBayR variants
+#   include("run_methods.jl"); run_methods(methods=[:glasso_ebic, :glasso_aic])
+#   include("run_methods.jl"); run_methods(methods=[:mbayr, :mbayr_ebic])  # both mBayR variants
 #   include("run_methods.jl"); run_methods(dims=[64], overwrite=true)
 # =====================================================================
 
@@ -67,6 +67,7 @@ const MBAYR_PATH = joinpath(@__DIR__, "..", "src", "mBayR.jl")
 using .mBayR
 
 # GLASSO penalty path (per realization, scaled to the data's correlations)
+const GLASSO_γ_EBIC = 0.5
 const N_ALPHA = 30                 # number of α values on the path
 const ALPHA_LO_FRAC = 1e-3       # smallest α as a fraction of max |off-diag S|
 const GLASSO_ABSTOL = 1e-4
@@ -178,7 +179,6 @@ end
 end
 
 # fit GLASSO along the path; pick the precision minimizing the criterion.
-#   BIC = n·(tr SΘ̂ − logdet Θ̂) + log(n)·df ,  AIC = … + 2·df ,  df = #edges + p.
 function glasso_select(S::AbstractMatrix{Float64}, n::Int; criterion::Symbol)
   p = size(S, 1)
   best_score = Inf
@@ -189,8 +189,7 @@ function glasso_select(S::AbstractMatrix{Float64}, n::Int; criterion::Symbol)
     Θ = glasso_precision(S, α; max_iter=GLASSO_MAXITER,
       abstol=GLASSO_ABSTOL, reltol=GLASSO_RELTOL)
     edges = nnz_offdiag_upper(Θ)
-    df = edges + p
-    pen = criterion === :bic ? log(n) * df : 2.0 * df
+    pen = criterion === :ebic ? edges * log(n) + 4 * GLASSO_γ_EBIC * edges * log(p) : 2.0 * edges
     score = neg2_loglik(S, Θ, n) + pen
     if score < best_score
       best_score, best_Θ, best_α, best_edges = score, Θ, α, edges
@@ -236,11 +235,11 @@ glasso_attrs(crit) = Dict{String,Any}("method" => "GLASSO", "criterion" => Strin
 # is the ramp used to fit each candidate γ on the grid.  q is the upper quantile
 # of the extreme-value calibration the γ_q variant uses to pick γ (it does not
 # apply to the BIC variant, which selects γ by BIC).  These settings are encoded
-# in the method PREFIX (mBayR_n<npath>_q<100q>, mBayR_BIC_n<npath>) so different
+# in the method PREFIX (mBayR_n<npath>_q<100q>, mBayR_eBIC_n<npath>) so different
 # settings write to distinct estimation files.
 const MBAYR_NPATH = 4            # γ_q variant: stages to the target γ
 const MBAYR_Q = 0.99             # γ_q variant: extreme-value quantile for γ
-const MBAYR_BIC_NPATH = 4        # BIC variant: stages per candidate γ
+const MBAYR_EBIC_NPATH = 4        # BIC variant: stages per candidate γ
 
 # ---- mBayR adapters (module loaded at top of file) ----
 # γ_q variant: penalty from the extreme-value quantile calibration (mBayR_fit).
@@ -250,10 +249,10 @@ function fit_mbayr(X, utri; n_path::Int=MBAYR_NPATH, q::Float64=MBAYR_Q)
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
 
-# BIC variant: γ chosen by minimizing BIC over a γ-grid (mBayR_bic).  Returns the
-# same fields as the γ_q variant; `gamma` is the BIC-selected penalty.
-function fit_mbayr_bic(X, utri; n_path::Int=MBAYR_BIC_NPATH)
-  fit = mBayR_bic(X; n_path=n_path)
+# BIC variant: γ chosen by minimizing eBIC over a γ-grid.  Returns the
+# same fields as the γ_q variant; `gamma` is the eBIC-selected penalty.
+function fit_mbayr_ebic(X, utri; n_path::Int=MBAYR_EBIC_NPATH)
+  fit = mBayR_fit(; X=X, criterion=:ebic, n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
@@ -390,8 +389,8 @@ nr_attrs(rule) = Dict{String,Any}("method" => "nodewise", "rule" => String(rule)
   "alpha" => NR_ALPHA, "sigma_mode" => String(NR_SIGMA_MODE), "penalty" => "FSR")
 
 const METHODS = Dict{Symbol,Method}(
-  :glasso_bic => Method("GLASSO_BIC", GLASSO_FIELDS, glasso_attrs(:bic),
-    (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:bic)),
+  :glasso_ebic => Method("GLASSO_eBIC", GLASSO_FIELDS, glasso_attrs(:bic),
+    (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:ebic)),
   :glasso_aic => Method("GLASSO_AIC", GLASSO_FIELDS, glasso_attrs(:aic),
     (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:aic)),
   :nr_and => Method("NR_AND", NR_FIELDS, nr_attrs(:and),
@@ -401,12 +400,12 @@ const METHODS = Dict{Symbol,Method}(
   :mbayr => Method("mBayR_n$(MBAYR_NPATH)_q$(Int(100 * MBAYR_Q))", MBAYR_FIELDS,
     Dict{String,Any}("method" => "mBayR", "criterion" => "gamma_q", "n_path" => MBAYR_NPATH, "q" => MBAYR_Q),
     (X, n, p, utri) -> fit_mbayr(X, utri)),
-  :mbayr_bic => Method("mBayR_BIC_n$(MBAYR_BIC_NPATH)", MBAYR_FIELDS,
-    Dict{String,Any}("method" => "mBayR", "criterion" => "bic", "n_path" => MBAYR_BIC_NPATH),
-    (X, n, p, utri) -> fit_mbayr_bic(X, utri)),
+  :mbayr_ebic => Method("mBayR_eBIC_n$(MBAYR_EBIC_NPATH)", MBAYR_FIELDS,
+    Dict{String,Any}("method" => "mBayR", "criterion" => "ebic", "n_path" => MBAYR_EBIC_NPATH),
+    (X, n, p, utri) -> fit_mbayr_ebic(X, utri)),
 )
 
-const DEFAULT_METHODS = [:glasso_bic, :glasso_aic, :nr_and, :nr_or, :mbayr, :mbayr_bic]
+const DEFAULT_METHODS = [:glasso_ebic, :glasso_aic, :nr_and, :nr_or, :mbayr, :mbayr_ebic]
 
 # =====================================================================
 # Generic per-method storage (allocate / fill / NaN-fill from the schema)

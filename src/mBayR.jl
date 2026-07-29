@@ -316,7 +316,7 @@ function _mBayR_fit_usage()
     passed as keyword arguments:
         mBayR_fit(X = data)                     # X is the n × p data matrix
         mBayR_fit(n = size(X, 1), S = cov(X))   # S is the p × p sample covariance
-    Optional keywords: γ, q, n_path, γ0, Ω0, diag_cmp.
+    Optional keywords: γ, q, criterion, γ_ebic, n_path, γ0, Ω0, diag_cmp.
     If both X and (n, S) are given, X takes precedence.""")
   return nothing
 end
@@ -333,8 +333,22 @@ end
 # If both are supplied X wins; if neither is usable a usage message is printed and
 # `nothing` is returned.
 #
-#   γ       : penalty strength; if `nothing`, chosen by γ_q(n, p, q)
-#   q       : upper quantile for the data-driven γ (default 0.99)
+# Choice of the slab penalty γ (unless γ is pinned explicitly) is governed by
+# `criterion`:
+#   :fsr   (default) γ = γ_q(n, p, q), the finite-sample extreme-value calibration.
+#   :bic   γ chosen over a grid by minimizing the Gaussian BIC.
+#   :ebic  γ chosen over a grid by minimizing the Extended BIC (Foygel & Drton
+#          2010) — BIC plus a log-p complexity charge per edge, `γ_ebic` ∈ [0,1].
+#          This is the high-dimensional-consistent selector: at p ≫ n plain BIC
+#          under-penalizes the ~p²/2 candidate edges and, together with the slab's
+#          de-biasing, lets a dense fit inflate the singular-ρ likelihood; EBIC
+#          demands stronger per-edge evidence and stays conservative when n < p.
+# An explicit `γ` overrides `criterion` (fits directly at that γ).  For :bic/:ebic
+# the grid keywords `γ_grid`, `K`, `span` control the candidate set (see mBayR_bic).
+#
+#   γ       : penalty strength; if `nothing`, chosen per `criterion`
+#   q       : upper quantile for the :fsr calibration / grid anchor (default 0.99)
+#   γ_ebic  : Extended-BIC parameter (only used when criterion = :ebic; default 0.5)
 #   n_path  : number of continuation stages (n_path = 1 ⇒ fit directly at γ)
 #   γ0      : starting penalty of the path; if `nothing`, defaults to √n.  If the
 #             start exceeds γ the ramp is skipped and γ is fit directly.
@@ -343,10 +357,12 @@ end
 #             Otherwise the diagonal solution (λ = √(1−1/n), R = 0) seeds the path.
 #   diag_cmp: if true, reject the fit in favour of the diagonal model whenever it
 #             fails to beat it in log-posterior.
-# Returns (lambda, R, eta, gamma), or nothing on a usage error.
+# Returns (lambda, R, eta, gamma) for every criterion, or nothing on a usage error.
 # ---------------------------------------------------------------------
 function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.99,
-  n_path::Int=4, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true)
+  criterion::Symbol=:fsr, γ_ebic::Float64=0.5,
+  n_path::Int=4, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true,
+  γ_grid=nothing, K::Int=25, span::Float64=8.0)
 
   # sufficient statistics (n, p, ρ, σ) from X, or from (n, S); X takes precedence.
   # ρ is the unit-diagonal correlation matrix; σᵢ = √Sᵢᵢ returns λ to the data scale.
@@ -367,7 +383,19 @@ function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.9
     return _mBayR_fit_usage()
   end
 
-  γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
+  criterion in (:fsr, :bic, :ebic) ||
+    error("mBayR_fit: criterion must be :fsr, :bic, or :ebic (got :$criterion)")
+
+  # IC-selected γ: when a criterion other than :fsr is requested and γ is not
+  # pinned explicitly, choose γ over a grid by minimizing the information
+  # criterion.  (Each grid candidate is an independent cold fit — see _ic_select.)
+  if γ === nothing && criterion !== :fsr
+    sel = _ic_select(n, p, ρ, σ; criterion=criterion, γ_ebic=γ_ebic, q=q,
+      n_path=n_path, γ_grid=γ_grid, K=K, span=span, γ0=γ0, diag_cmp=diag_cmp)
+    return (lambda=sel.lambda, R=sel.R, eta=sel.eta, gamma=sel.gamma)
+  end
+
+  γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)   # :fsr, or explicit γ
   if !isfinite(γend)
     λ = (sqrt(1 - 1 / n) .* ones(p)) ./ σ
     return (lambda=λ, R=zeros(p, p), eta=0.0, gamma=γend)
@@ -421,22 +449,24 @@ function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.9
 end
 
 # ---------------------------------------------------------------------
-# BIC of a fitted correlation-scale precision Ω = Λ(I−R)Λ against ρ.
-# Up to an additive constant that is the same for every γ (same X, n, p),
-# the Gaussian log-likelihood is
+# Information criterion of a fitted correlation-scale precision Ω = Λ(I−R)Λ.
+# Up to an additive constant common to every γ (same X, n, p),
 #     ℓ = (n/2)[2 Σ log λ + logdet(I−R) − λ'(ρ∘(I−R))λ],
-# and the model dimension is the p diagonal scales plus the selected edges,
-#     k = p + #{(i,j): i<j, R_ij ≠ 0}.
-# Returns BIC = −2ℓ + k·log n (lower is better).  λ is on the correlation
-# scale (before the final rescale by the column std), so ℓ pairs with ρ.
-# A non-PD Θ = I−R (non-finite logdet) returns +Inf, so that γ is never
-# selected.  η is estimated jointly (EM), but it enters only the prior, not the
-# Gaussian likelihood ℓ, and at convergence it is the mean responsibility — a
-# function of R̂.  As one scalar present in every fit it would add the same cost
-# to every candidate, so it is excluded from k: it cannot change the argmin.
+#     k = p + #{(i,j): i<j, R_ij ≠ 0}   (p diagonal scales + selected edges |E|).
+#   :bic   BIC  = −2ℓ + k·log n
+#   :ebic  EBIC = −2ℓ + k·log n + 4·γ_ebic·|E|·log p     (Foygel & Drton 2010)
+# The extended term adds a log-p complexity charge per edge, so at p ≫ n it
+# demands far stronger per-edge evidence than plain BIC — which under-penalizes
+# the ~p²/2 candidate edges and, with the slab's de-biasing, lets a dense fit
+# inflate the singular-ρ likelihood and be selected.  γ_ebic ∈ [0,1] (0 ⇒ BIC;
+# 0.5 is the standard robust default).
+# A non-PD Θ = I−R (non-finite logdet) returns +Inf, so that γ is never selected.
+# η enters only the prior, not ℓ, and is a function of R̂; it is excluded from k
+# (it would add the same constant to every candidate and cannot change the argmin).
+# λ is on the correlation scale (before the final rescale by the column std).
 # ---------------------------------------------------------------------
-function bic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
-  n::Int, ρ::AbstractMatrix{Float64})
+function ic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
+  n::Int, ρ::AbstractMatrix{Float64}; criterion::Symbol=:bic, γ_ebic::Float64=0.5)
   p = length(λ)
   Θ = I - R
   ld = logdet(Θ)
@@ -446,40 +476,24 @@ function bic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
   @inbounds for j in 2:p, i in 1:j-1
     R[i, j] != 0 && (edges += 1)
   end
-  return -2ℓ + (p + edges) * log(n)
+  ic = -2ℓ + edges * log(n)
+  criterion === :ebic && (ic += 4 * γ_ebic * edges * log(p))
+  return ic
 end
 
 # ---------------------------------------------------------------------
-# BIC γ-selection.  Runs a full `mBayR_fit` at each γ on a grid and returns the
-# fit minimizing the BIC of `bic_score`.  Each candidate is an independent fit
-# (cold diagonal start, its own γ-continuation ramp), so the selected support is
-# not carried between candidates — the support is exactly the BIC penalty term,
-# so warm-starting across the grid would let an edge that entered at a small γ
-# inflate the dimension of every larger-γ fit.
-#
-# The default grid is log-spaced and brackets the extreme-value calibration
-# γ_q(n, p, q) by a multiplicative factor `span` in each direction (falling back
-# to the √(n log p) scale when γ_q is not finite).  BIC(γ) trades fit against
-# support and is U-shaped, so the grid is meant to straddle its minimum; pass
-# `γ_grid` to override with an explicit set of candidates.
-#
-#   q        : quantile anchoring the default grid (see γ_q)
-#   n_path   : continuation stages used to fit each candidate γ
-#   γ_grid   : explicit vector of candidate γ (overrides the default grid)
-#   K, span  : number of grid points and multiplicative half-width of the default grid
-#   γ0       : start of each candidate's continuation ramp (default min(√n, γ))
-#   diag_cmp : forwarded to each `mBayR_fit`; when true a candidate that fails to
-#              beat the diagonal model (in log-posterior) collapses to it before
-#              being scored, exactly as a standalone `mBayR_fit` would.
-# Returns (lambda, R, eta, gamma, bic, grid, bics).  `grid`/`bics` are the full
-# BIC profile, for diagnostics.  λ is returned on the data scale.
+# IC γ-selection over a grid (shared by mBayR_fit's :bic/:ebic path and by
+# mBayR_bic).  Each candidate γ is fit independently from a cold diagonal start
+# with its own continuation ramp — the support is never carried between
+# candidates, since the support IS the IC penalty term (warm-starting would let
+# an edge entering at a small γ inflate the dimension of every larger-γ fit).
+# The default grid is log-spaced, brackets γ_q(n, p, q) by `span` in each
+# direction (falling back to √(n log p) when γ_q is not finite), and `K` points.
+# Returns (lambda, R, eta, gamma, ic, grid, ics); λ on the DATA scale.
 # ---------------------------------------------------------------------
-function mBayR_bic(X::AbstractMatrix, q::Float64=0.99;
-  n_path::Int=4, γ_grid=nothing, K::Int=25, span::Float64=8.0, γ0=nothing,
-  diag_cmp::Bool=false)
-  n, p = size(X)
-  ρ = Symmetric(cor(X))                          # correlation scale: scoring, and passed to mBayR_fit as S
-  σ = std.(eachcol(X), corrected=false)          # applied once at the end to return λ on the data scale
+function _ic_select(n::Int, p::Int, ρ::AbstractMatrix{Float64}, σ::Vector{Float64};
+  criterion::Symbol, γ_ebic::Float64, q::Float64,
+  n_path::Int, γ_grid, K::Int, span::Float64, γ0, diag_cmp::Bool)
 
   grid = if γ_grid !== nothing
     sort!(collect(Float64, γ_grid))
@@ -489,21 +503,21 @@ function mBayR_bic(X::AbstractMatrix, q::Float64=0.99;
     a .* exp.(LinRange(-log(span), log(span), K))
   end
 
-  bestλ = sqrt(1 - 1 / n) .* ones(p)              # correlation-scale diagonal fallback
+  bestλ = sqrt(1 - 1 / n) .* ones(p)             # correlation-scale diagonal fallback
   bestR = zeros(p, p)
   bestη = 0.0
   bestγ = Inf
-  bestbic = bic_score(bestλ, bestR, n, ρ)
-  bics = Vector{Float64}(undef, length(grid))
+  bestic = ic_score(bestλ, bestR, n, ρ; criterion=criterion, γ_ebic=γ_ebic)
+  ics = Vector{Float64}(undef, length(grid))
 
   for (t, γ) in enumerate(grid)
-    # fit on the correlation scale: S = ρ has unit diagonal, so σ ≡ 1 inside
-    # mBayR_fit and fit.lambda comes back on the correlation scale (no rescale)
+    # fit at explicit γ (S = ρ has unit diagonal ⇒ σ ≡ 1 inside, λ returned on the
+    # correlation scale).  Explicit γ ⇒ single fit, so no recursion into selection.
     fit = mBayR_fit(; n=n, S=ρ, γ=γ, n_path=n_path, γ0=γ0, diag_cmp=diag_cmp)
-    b = bic_score(fit.lambda, fit.R, n, ρ)        # λ already on the correlation scale
-    bics[t] = b
-    if b < bestbic
-      bestbic = b
+    b = ic_score(fit.lambda, fit.R, n, ρ; criterion=criterion, γ_ebic=γ_ebic)
+    ics[t] = b
+    if b < bestic
+      bestic = b
       bestλ = fit.lambda
       bestR = fit.R
       bestη = fit.eta
@@ -511,9 +525,8 @@ function mBayR_bic(X::AbstractMatrix, q::Float64=0.99;
     end
   end
 
-  bestλ ./= σ                                     # correlation scale → data scale (λ_data = λ_corr / σ)
-  return (lambda=bestλ, R=bestR, eta=bestη, gamma=bestγ, bic=bestbic,
-    grid=grid, bics=bics)
+  bestλ = bestλ ./ σ                             # correlation scale → data scale
+  return (lambda=bestλ, R=bestR, eta=bestη, gamma=bestγ, ic=bestic, grid=grid, ics=ics)
 end
 
 end # module
