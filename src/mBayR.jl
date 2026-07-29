@@ -308,34 +308,68 @@ function γ_q(n::Int, p::Int, q::Float64)
 end
 
 # ---------------------------------------------------------------------
-# Entry point.  Fits the estimator along a γ-continuation path (anneal
-# from γ0 up to the target γ), reusing ONE warm-started ADMM workspace
-# across all stages, then unstandardizes the scales.
+# Usage message printed when mBayR_fit is called without a usable input.
+# ---------------------------------------------------------------------
+function _mBayR_fit_usage()
+  println("""
+    mBayR_fit expects either a data matrix or a (sample size, covariance) pair,
+    passed as keyword arguments:
+        mBayR_fit(X = data)                     # X is the n × p data matrix
+        mBayR_fit(n = size(X, 1), S = cov(X))   # S is the p × p sample covariance
+    Optional keywords: γ, q, n_path, γ0, Ω0, diag_cmp.
+    If both X and (n, S) are given, X takes precedence.""")
+  return nothing
+end
+
+# ---------------------------------------------------------------------
+# Entry point.  Fits the estimator along a γ-continuation path (anneal from γ0
+# up to the target γ), reusing ONE warm-started ADMM workspace across all stages,
+# then unstandardizes the scales.  All arguments are keyword arguments.
 #
-#   X       : n × p data matrix
+# Sufficient statistics come from either the data matrix or a covariance:
+#   X       : n × p data matrix, OR
+#   n, S    : sample size n and p × p sample covariance S — ρ is standardized from
+#             S and σᵢ = √Sᵢᵢ sets the data scale.  n must accompany S.
+# If both are supplied X wins; if neither is usable a usage message is printed and
+# `nothing` is returned.
+#
 #   γ       : penalty strength; if `nothing`, chosen by γ_q(n, p, q)
 #   q       : upper quantile for the data-driven γ (default 0.99)
-#   n_path  : number of continuation stages (n_path = 1 ⇒ no ramp: fit directly
-#             at the target γ — most useful together with a warm start)
-#   γ0      : starting penalty of the path; if `nothing`, defaults to the
-#             convexity edge √(2n) (capped at γend)
+#   n_path  : number of continuation stages (n_path = 1 ⇒ fit directly at γ)
+#   γ0      : starting penalty of the path; if `nothing`, defaults to √n.  If the
+#             start exceeds γ the ramp is skipped and γ is fit directly.
 #   Ω0      : initial precision (correlation scale).  If given, it is decomposed
 #             into λ0 = √diag(Ω0) and R0ᵢⱼ = −Ω0ᵢⱼ/√(Ω0ᵢᵢΩ0ⱼⱼ).
-#             If no warm start is given, the diagonal solution is first fit at γ0
-#             (λ = √(1−1/n), R = 0, Θ = I) to seed a non-degenerate point.
+#             Otherwise the diagonal solution (λ = √(1−1/n), R = 0) seeds the path.
 #   diag_cmp: if true, reject the fit in favour of the diagonal model whenever it
-#             fails to beat it in log-posterior (off by default).
-# Returns (lambda, R, eta, gamma).
+#             fails to beat it in log-posterior.
+# Returns (lambda, R, eta, gamma), or nothing on a usage error.
 # ---------------------------------------------------------------------
-function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
-  n_path::Int=8, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true)
-  n, p = size(X)
-  ρ = Symmetric(cor(X))
+function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.99,
+  n_path::Int=4, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true)
+
+  # sufficient statistics (n, p, ρ, σ) from X, or from (n, S); X takes precedence.
+  # ρ is the unit-diagonal correlation matrix; σᵢ = √Sᵢᵢ returns λ to the data scale.
+  if X isa AbstractMatrix
+    n, p = size(X)
+    ρ = Symmetric(cor(X))
+    σ = std.(eachcol(X), corrected=false)
+  elseif n isa Integer && n ≥ 1 && S isa AbstractMatrix && size(S, 1) == size(S, 2)
+    n = Int(n)
+    p = size(S, 1)
+    σ = sqrt.(diag(S))                             # σᵢ = √Sᵢᵢ (scale taken from S)
+    C = Matrix{Float64}(S) ./ (σ * σ')             # correlation from covariance
+    @inbounds for i in 1:p
+      C[i, i] = 1.0                                # exact unit diagonal
+    end
+    ρ = Symmetric(C)
+  else
+    return _mBayR_fit_usage()
+  end
 
   γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)
   if !isfinite(γend)
-    λ = sqrt(1 - 1 / n) .* ones(p)
-    λ ./= std.(eachcol(X), corrected=false)
+    λ = (sqrt(1 - 1 / n) .* ones(p)) ./ σ
     return (lambda=λ, R=zeros(p, p), eta=0.0, gamma=γend)
   end
   γini::Float64 = isnothing(γ0) ? sqrt(n) : Float64(γ0)
@@ -360,12 +394,13 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
 
   diag_obj = diag_cmp ? log_posterior(sqrt(1 - 1 / n) .* ones(p), zeros(p, p), 0.0, n, ρ, γend) : 0.0
 
-  # γ-continuation: small γ is nearly convex (heavy slab); annealing up keeps
-  # the iterate in the basin and tracks it to the target γ.  n_path = 1 fits
-  # directly at γend (no ramp) — most useful with a warm start.
+  # γ-continuation: small γ is nearly convex (heavy slab); annealing up keeps the
+  # iterate in the basin and tracks it to the target γ.  A single stage (or a start
+  # already above γend) fits directly at γend; η is refreshed from the current
+  # support only on stages after the first, preserving the seed η.
   γpath = (n_path == 1 || γini > γend) ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
-  for γi in γpath
-    η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
+  for (i, γi) in enumerate(γpath)
+    i > 1 && (η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20))
     λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
   end
 
@@ -381,7 +416,7 @@ function mBayR_fit(X::AbstractMatrix, γ=nothing, q::Float64=0.99;
   end
 
   # back to data scale (λ was on the standardized/correlation scale)
-  λ ./= std.(eachcol(X), corrected=false)
+  λ ./= σ
   return (lambda=λ, R=R, eta=η, gamma=γend)
 end
 
@@ -415,12 +450,12 @@ function bic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
 end
 
 # ---------------------------------------------------------------------
-# BIC γ-selection.  Fits the estimator at each γ on a grid and returns the
-# fit minimizing the BIC of `bic_score`.  Each candidate γ is fit from a cold
-# diagonal start with its own γ-continuation ramp, so the selected support is
+# BIC γ-selection.  Runs a full `mBayR_fit` at each γ on a grid and returns the
+# fit minimizing the BIC of `bic_score`.  Each candidate is an independent fit
+# (cold diagonal start, its own γ-continuation ramp), so the selected support is
 # not carried between candidates — the support is exactly the BIC penalty term,
 # so warm-starting across the grid would let an edge that entered at a small γ
-# inflate the dimension of every larger-γ fit.  ρ is formed once and reused.
+# inflate the dimension of every larger-γ fit.
 #
 # The default grid is log-spaced and brackets the extreme-value calibration
 # γ_q(n, p, q) by a multiplicative factor `span` in each direction (falling back
@@ -428,19 +463,23 @@ end
 # support and is U-shaped, so the grid is meant to straddle its minimum; pass
 # `γ_grid` to override with an explicit set of candidates.
 #
-#   q       : quantile anchoring the default grid (see γ_q)
-#   n_path  : continuation stages used to fit each candidate γ
-#   γ_grid  : explicit vector of candidate γ (overrides the default grid)
-#   K, span : number of grid points and multiplicative half-width of the default grid
-#   γ0      : start of each candidate's continuation ramp (default √n)
+#   q        : quantile anchoring the default grid (see γ_q)
+#   n_path   : continuation stages used to fit each candidate γ
+#   γ_grid   : explicit vector of candidate γ (overrides the default grid)
+#   K, span  : number of grid points and multiplicative half-width of the default grid
+#   γ0       : start of each candidate's continuation ramp (default min(√n, γ))
+#   diag_cmp : forwarded to each `mBayR_fit`; when true a candidate that fails to
+#              beat the diagonal model (in log-posterior) collapses to it before
+#              being scored, exactly as a standalone `mBayR_fit` would.
 # Returns (lambda, R, eta, gamma, bic, grid, bics).  `grid`/`bics` are the full
 # BIC profile, for diagnostics.  λ is returned on the data scale.
 # ---------------------------------------------------------------------
 function mBayR_bic(X::AbstractMatrix, q::Float64=0.99;
-  n_path::Int=8, γ_grid=nothing, K::Int=25, span::Float64=8.0, γ0=nothing)
+  n_path::Int=4, γ_grid=nothing, K::Int=25, span::Float64=8.0, γ0=nothing,
+  diag_cmp::Bool=false)
   n, p = size(X)
-  ρ = Symmetric(cor(X))
-  σ = std.(eachcol(X), corrected=false)
+  ρ = Symmetric(cor(X))                          # correlation scale: scoring, and passed to mBayR_fit as S
+  σ = std.(eachcol(X), corrected=false)          # applied once at the end to return λ on the data scale
 
   grid = if γ_grid !== nothing
     sort!(collect(Float64, γ_grid))
@@ -450,38 +489,29 @@ function mBayR_bic(X::AbstractMatrix, q::Float64=0.99;
     a .* exp.(LinRange(-log(span), log(span), K))
   end
 
-  bics = Vector{Float64}(undef, length(grid))
-  bestbic = Inf
-  bestλ = sqrt(1 - 1 / n) .* ones(p)            # diagonal fallback if every fit is non-PD
+  bestλ = sqrt(1 - 1 / n) .* ones(p)              # correlation-scale diagonal fallback
   bestR = zeros(p, p)
   bestη = 0.0
-  bestγ = grid[1]
+  bestγ = Inf
+  bestbic = bic_score(bestλ, bestR, n, ρ)
+  bics = Vector{Float64}(undef, length(grid))
 
-  for (t, γend) in enumerate(grid)
-    γini = isnothing(γ0) ? min(sqrt(n), γend) : Float64(γ0)
-    λ = sqrt(1 - 1 / n) .* ones(p)              # cold diagonal start for this candidate
-    R = zeros(p, p)
-    η = 2.0^-20
-    ws = ADMMWorkspace(I - R)
-
-    γpath = n_path == 1 ? [γend] : exp.(LinRange(log(γini), log(γend), n_path))
-    for γi in γpath
-      η = clamp(count(!iszero, R) / (p * (p - 1)), 2.0^-20, 1 - 2.0^-20)
-      λ, R, η = train(λ, R, η, n, ρ, γi; ws=ws)
-    end
-
-    b = bic_score(λ, R, n, ρ)                   # λ still on the correlation scale
+  for (t, γ) in enumerate(grid)
+    # fit on the correlation scale: S = ρ has unit diagonal, so σ ≡ 1 inside
+    # mBayR_fit and fit.lambda comes back on the correlation scale (no rescale)
+    fit = mBayR_fit(; n=n, S=ρ, γ=γ, n_path=n_path, γ0=γ0, diag_cmp=diag_cmp)
+    b = bic_score(fit.lambda, fit.R, n, ρ)        # λ already on the correlation scale
     bics[t] = b
     if b < bestbic
       bestbic = b
-      bestλ = copy(λ)
-      bestR = copy(R)
-      bestη = η
-      bestγ = γend
+      bestλ = fit.lambda
+      bestR = fit.R
+      bestη = fit.eta
+      bestγ = fit.gamma
     end
   end
 
-  bestλ ./= σ                                   # back to data scale
+  bestλ ./= σ                                     # correlation scale → data scale (λ_data = λ_corr / σ)
   return (lambda=bestλ, R=bestR, eta=bestη, gamma=bestγ, bic=bestbic,
     grid=grid, bics=bics)
 end

@@ -34,6 +34,7 @@ const EST_DIR = "estimations/"
 
 # column order: these first (in this order) if present, then any others sorted.
 const PREFERRED = ["mBayR", "GLASSO_BIC", "GLASSO_AIC"]
+const METHODS = ["GLASSO_BIC", "MCP_BIC_ledoitwolf", "SCAD_BIC_ledoitwolf", "SPACE_BIC", "mBayR_BIC_n4"]
 
 const METRIC_W = 8                 # width of each precision / recall cell
 const GUT = "  "                   # gutter between column blocks
@@ -209,6 +210,6 @@ if abspath(PROGRAM_FILE) == @__FILE__
   if length(ARGS) < 2
     println("usage: julia pr_table.jl <p> <structure>   e.g.  julia pr_table.jl 64 torus")
   else
-    pr_table(parse(Int, ARGS[1]), ARGS[2])
+    pr_table(parse(Int, ARGS[1]), ARGS[2]; methods=METHODS)
   end
 end

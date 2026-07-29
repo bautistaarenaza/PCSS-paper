@@ -239,20 +239,20 @@ glasso_attrs(crit) = Dict{String,Any}("method" => "GLASSO", "criterion" => Strin
 # in the method PREFIX (mBayR_n<npath>_q<100q>, mBayR_BIC_n<npath>) so different
 # settings write to distinct estimation files.
 const MBAYR_NPATH = 4            # γ_q variant: stages to the target γ
-const MBAYR_Q = 0.99           # γ_q variant: extreme-value quantile for γ
+const MBAYR_Q = 0.99             # γ_q variant: extreme-value quantile for γ
 const MBAYR_BIC_NPATH = 4        # BIC variant: stages per candidate γ
 
 # ---- mBayR adapters (module loaded at top of file) ----
 # γ_q variant: penalty from the extreme-value quantile calibration (mBayR_fit).
-function fit_mbayr(X, n, p, utri; n_path::Int=MBAYR_NPATH, q::Float64=MBAYR_Q)
-  fit = mBayR_fit(X, nothing, q; n_path=n_path)     # γ = nothing ⇒ data-driven γ_q(n, p, q)
+function fit_mbayr(X, utri; n_path::Int=MBAYR_NPATH, q::Float64=MBAYR_Q)
+  fit = mBayR_fit(; X=X, q=q, n_path=n_path)        # γ = nothing ⇒ data-driven γ_q(n, p, q)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
 
 # BIC variant: γ chosen by minimizing BIC over a γ-grid (mBayR_bic).  Returns the
 # same fields as the γ_q variant; `gamma` is the BIC-selected penalty.
-function fit_mbayr_bic(X, n, p, utri; n_path::Int=MBAYR_BIC_NPATH)
+function fit_mbayr_bic(X, utri; n_path::Int=MBAYR_BIC_NPATH)
   fit = mBayR_bic(X; n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
@@ -400,10 +400,10 @@ const METHODS = Dict{Symbol,Method}(
     (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:or)),
   :mbayr => Method("mBayR_n$(MBAYR_NPATH)_q$(Int(100 * MBAYR_Q))", MBAYR_FIELDS,
     Dict{String,Any}("method" => "mBayR", "criterion" => "gamma_q", "n_path" => MBAYR_NPATH, "q" => MBAYR_Q),
-    (X, n, p, utri) -> fit_mbayr(X, n, p, utri)),
+    (X, n, p, utri) -> fit_mbayr(X, utri)),
   :mbayr_bic => Method("mBayR_BIC_n$(MBAYR_BIC_NPATH)", MBAYR_FIELDS,
     Dict{String,Any}("method" => "mBayR", "criterion" => "bic", "n_path" => MBAYR_BIC_NPATH),
-    (X, n, p, utri) -> fit_mbayr_bic(X, n, p, utri)),
+    (X, n, p, utri) -> fit_mbayr_bic(X, utri)),
 )
 
 const DEFAULT_METHODS = [:glasso_bic, :glasso_aic, :nr_and, :nr_or, :mbayr, :mbayr_bic]
@@ -517,6 +517,8 @@ function run_methods(; methods=DEFAULT_METHODS, dims=nothing,
     for f in files
       p_f = file_dim(f)
       s_f = file_structure(f)
+      s_f == "torus" || continue
+
       din = h5open(joinpath(data_dir, f), "r")
       tin = h5open(joinpath(truths_dir, f), "r")
       eouts = Dict{Symbol,HDF5.File}()
