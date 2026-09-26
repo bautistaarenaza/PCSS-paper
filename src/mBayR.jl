@@ -16,15 +16,17 @@ module mBayR
 #   Σ̂  : M-step data  Σ̂ = Λ ρ Λ
 #   γ  : slab inverse-scale (penalty strength);  γ̃ = γ/(1−e^{−γ})
 #
-# Dependencies: LinearAlgebra, Statistics, FastLapackInterface.
+# Dependencies: LinearAlgebra, Statistics, Random, StatsFuns, FastLapackInterface.
 # =====================================================================
 
 using LinearAlgebra
 using LinearAlgebra.LAPACK: syevr!
-using Statistics: cor, std
+using Statistics: cor, std, quantile!
+using Random: AbstractRNG, default_rng, randexp
+using StatsFuns: tdistinvcdf
 using FastLapackInterface: HermitianEigenWs
 
-export mBayR_fit, mBayR_bic
+export mBayR_fit
 
 # ---------------------------------------------------------------------
 # Spike-and-slab responsibility  σ_η(r) = P(edge | r)
@@ -43,15 +45,38 @@ function responsibilities!(B::Matrix{Float64}, R::AbstractMatrix{Float64},
 end
 
 # ---------------------------------------------------------------------
+# The two data-dependent terms of the Gaussian pseudo-likelihood,
+#     logdet(I − R)   and   λ'(ρ∘(I−R))λ.
+# The log-determinant comes from a Cholesky factorization of Θ = I − R and
+# is −Inf when Θ is not positive definite.
+# ---------------------------------------------------------------------
+function logdet_and_quad(λ::Vector{Float64}, R::AbstractMatrix{Float64},
+  ρ::AbstractMatrix{Float64})
+  p = length(λ)
+  Θ = I - R                                              # scaled precision
+  quad = 0.0                                             # λ'(ρ∘Θ)λ
+  @inbounds for j in 1:p
+    s = 0.0
+    for i in 1:p
+      s += ρ[i, j] * Θ[i, j] * λ[i]
+    end
+    quad += s * λ[j]
+  end
+  C = cholesky!(Symmetric(Θ); check=false)               # overwrites Θ
+  ld = issuccess(C) ? logdet(C) : -Inf
+  return ld, quad
+end
+
+# ---------------------------------------------------------------------
 # Log-posterior (objective): Gaussian pseudo-likelihood + mixture prior.
-# Called only for the diagonal-vs-fit safeguard and optional monitoring.
+# Called for the diagonal-vs-fit safeguard and, when monitor_obj is set,
+# once per EM iteration.
 # ---------------------------------------------------------------------
 function log_posterior(λ::Vector{Float64}, R::AbstractMatrix{Float64},
   η::Float64, n::Int, ρ::AbstractMatrix{Float64}, γ::Float64)
   p = size(ρ, 1)
-  Θ = I - R                                              # scaled precision
-  smooth = (1 - 1 / n) * sum(log, λ) +
-           0.5 * (logdet(Θ) - dot(λ, (ρ .* Θ) * λ))      # ½(logdet Θ − λ'(ρ∘Θ)λ)
+  ld, quad = logdet_and_quad(λ, R, ρ)
+  smooth = (1 - 1 / n) * sum(log, λ) + 0.5 * (ld - quad)
   γ̃ = γ / (1 - exp(-γ))
   prior = 0.0                                            # Σ_{i<j} log mixture density
   @inbounds for j in 2:p, i in 1:j-1
@@ -71,9 +96,7 @@ mutable struct ADMMWorkspace{E}
   β::Float64              # ADMM penalty (adapted by residual balancing)
   G::Matrix{Float64}      # ½n·Σ̂ + A − βΘ   (overwritten by the eigensolve)
   Φ::Matrix{Float64}      # smooth precision iterate (dense, PD)
-  Θold::Matrix{Float64}
-  aux::Matrix{Float64}
-  Vw::Matrix{Float64}     # V·Diagonal(eigvals) buffer
+  Vw::Matrix{Float64}     # V·Diagonal(√φ) buffer
   eigws::E                # preallocated symmetric-eigen (syevr!) workspace
 end
 
@@ -82,8 +105,7 @@ function ADMMWorkspace(Θ0::AbstractMatrix{Float64})
   Θ = Matrix{Float64}(Θ0)
   G = similar(Θ)
   eigws = HermitianEigenWs(G; vecs=true)
-  ADMMWorkspace(Θ, zeros(p, p), 1.0, G,
-    similar(Θ), similar(Θ), similar(Θ), similar(Θ), eigws)
+  ADMMWorkspace(Θ, zeros(p, p), 1.0, G, similar(Θ), similar(Θ), eigws)
 end
 
 # ---------------------------------------------------------------------
@@ -92,13 +114,14 @@ end
 # solved by ADMM with split Φ = Θ, dual A, penalty β (warm-started via
 # `ws`).  On return, R holds the partial-correlation matrix obtained by
 # renormalizing the converged precision Θ.  Returns the sweep count.
+# Only the upper triangle of Σ̂ is read.
 # ---------------------------------------------------------------------
 function update_R!(R::Matrix{Float64}, n::Int,
-  Σ̂::Symmetric{Float64,Matrix{Float64}}, Γ::Matrix{Float64},
+  Σ̂::Matrix{Float64}, Γ::Matrix{Float64},
   ws::ADMMWorkspace, tol::Float64; admm_max_iter::Int=2^8)
   p = size(R, 1)
   Θ, A, Φ = ws.Θ, ws.A, ws.Φ
-  G, Θold, aux, Vw = ws.G, ws.Θold, ws.aux, ws.Vw
+  G, Vw = ws.G, ws.Vw
   β = ws.β
   halfn = 0.5 * n
   mink = 1.0                                   # min eigenvalue of last Φ (for PD shift)
@@ -115,24 +138,38 @@ function update_R!(R::Matrix{Float64}, n::Int,
     g, V = syevr!(ws.eigws, 'V', 'A', 'U', G, 0.0, 0.0, 0, 0, -1.0)   # G = V diag(g) V'
     @inbounds @. g = (sqrt(g^2 + 2 * n * β) - g) / (2β)              # g ← eigenvalues of Φ
     mink = max(minimum(g), 2.0^-30)           # free: reused below for PD shift
+    @inbounds @. g = sqrt(g)
     mul!(Vw, V, Diagonal(g))
-    mul!(Φ, Vw, transpose(V))                 # Φ = V diag(φ) V'  (PD)
-
-    # ---- Θ-update (split precision = I − R): soft-threshold -------
-    copyto!(Θold, Θ)
-    @inbounds @. aux = β * Φ + A
-    @inbounds @. Θ = sign(aux) * max(abs(aux) - Γ, 0.0) / β
-    @inbounds for i in 1:p
-      Θ[i, i] = 1.0                         # unit diagonal ⇔ R has zero diagonal
+    BLAS.syrk!('U', 'N', 1.0, Vw, 0.0, Φ)     # Φ = (V diag(√φ))(V diag(√φ))'  (PD), upper
+    @inbounds for j in 1:p, i in j+1:p
+      Φ[i, j] = Φ[j, i]                       # fill the lower triangle
     end
 
-    # ---- dual update ----------------------------------------------
-    @inbounds @. A += β * (Φ - Θ)
+    # ---- Θ-update (soft-threshold), dual update and residuals, fused ----
+    ϵ1² = 0.0                                 # ‖Φ − Θ‖²       (primal residual)
+    ϵ2² = 0.0                                 # ‖Θ − Θ_old‖²   (dual residual / β)
+    nΦ² = 0.0
+    nΘ² = 0.0
+    nA² = 0.0
+    @inbounds for j in 1:p, i in 1:p
+      φ = Φ[i, j]
+      x = β * φ + A[i, j]
+      θ = i == j ? 1.0 :                      # unit diagonal ⇔ R has zero diagonal
+          sign(x) * max(abs(x) - Γ[i, j], 0.0) / β
+      a = A[i, j] + β * (φ - θ)
+      ϵ1² += (φ - θ)^2
+      ϵ2² += (θ - Θ[i, j])^2
+      nΦ² += φ^2
+      nΘ² += θ^2
+      nA² += a^2
+      Θ[i, j] = θ
+      A[i, j] = a
+    end
 
-    # ---- residuals + penalty (β) balancing ------------------------
-    ϵ1 = norm(Φ - Θ)                          # primal residual
-    ϵ2 = β * norm(Θ - Θold)                   # dual residual
-    converged = (ϵ1 ≤ tol * max(norm(Φ), norm(Θ))) && (ϵ2 ≤ tol * norm(A))
+    # ---- convergence + penalty (β) balancing ----------------------
+    ϵ1 = sqrt(ϵ1²)
+    ϵ2 = β * sqrt(ϵ2²)
+    converged = (ϵ1 ≤ tol * sqrt(max(nΦ², nΘ²))) && (ϵ2 ≤ tol * sqrt(nA²))
     if ϵ1 > 10ϵ2
       β *= 2
     elseif ϵ2 > 10ϵ1
@@ -150,10 +187,10 @@ function update_R!(R::Matrix{Float64}, n::Int,
     P[i, i] += (mink - min_Θ)                 # shift spectrum to the PD level of Φ
   end
   # R_ij = −Θ_ij / √(Θ_ii Θ_jj),  R_ii = 0   (precision → partial corr)
+  d = [sqrt(P[i, i]) for i in 1:p]
   @inbounds for j in 1:p
-    sj = sqrt(P[j, j])
     for i in 1:p
-      R[i, j] = i == j ? 0.0 : -P[i, j] / (sqrt(P[i, i]) * sj)
+      R[i, j] = i == j ? 0.0 : -P[i, j] / (d[i] * d[j])
     end
   end
   return s
@@ -163,6 +200,7 @@ end
 # M-step for λ: Gauss–Seidel sweep of the per-coordinate diagonal solve
 #     λ_j = ½(√(b_j² − 4c_j) − b_j),   b_j = −Σ_k λ_k (ρ∘R)_{jk},
 #     c_j = 1/n − 1   (positive root, so λ_j > 0 always).
+# ρR must be symmetric: b_j is accumulated down column j.
 # ---------------------------------------------------------------------
 function update_λ!(λ::Vector{Float64}, n::Int, ρR::AbstractMatrix{Float64};
   tol::Float64=2.0^-10, max_iter::Int=2^10)
@@ -173,11 +211,11 @@ function update_λ!(λ::Vector{Float64}, n::Int, ρR::AbstractMatrix{Float64};
     @inbounds for j in eachindex(λ)
       bj = 0.0
       for k in eachindex(λ)
-        bj -= λ[k] * ρR[j, k]
+        bj -= λ[k] * ρR[k, j]
       end
       λ[j] = 0.5 * (sqrt(bj^2 - 4cj) - bj)
     end
-    # relative change on the log scale (matches the original criterion)
+    # relative change on the log scale
     num = 0.0
     den = 0.0
     @inbounds for j in eachindex(λ)
@@ -221,13 +259,12 @@ end
 # ---------------------------------------------------------------------
 # EM outer loop at a fixed γ.  The ADMM state `ws` is supplied by the
 # caller so it can be warm-started across γ-stages; a fresh one is built
-# if omitted.  Returns (λ, R, η).
+# if omitted.  ρ must be a symmetric Matrix.  Returns (λ, R, η).
 # ---------------------------------------------------------------------
 function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
   n::Int, ρ::AbstractMatrix{Float64}, γ::Float64;
   ws::ADMMWorkspace=ADMMWorkspace(I - R0),
   solution_tol::Float64=2.0^-12,
-  # R_update_tol::Float64=2.0^-4 * sqrt(log(size(ρ, 1))),
   R_update_tol::Float64=2.0^-7,
   max_iter::Int=ceil(Int, 2^4 * sqrt(size(ρ, 1))),
   monitor_obj::Bool=true)
@@ -258,7 +295,7 @@ function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
     # M-step (R): weighted glasso on Σ̂ = Λ ρ Λ
     copyto!(old_R, R)
     @inbounds Σ̂ .= λ .* ρ .* transpose(λ)     # (avoid @. : λ' would broadcast elementwise)
-    update_R!(R, n, Symmetric(Σ̂), Γ, ws, R_update_tol)
+    update_R!(R, n, Σ̂, Γ, ws, R_update_tol)
 
     # M-step (λ): per-coordinate diagonal solve on ρ ∘ R
     copyto!(old_λ, λ)
@@ -269,7 +306,7 @@ function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
     old_η = η
     η = sum_upper(B) / L
 
-    # convergence: (λ, support, η) stable — no per-iteration logdet
+    # convergence: (λ, support, η) stable, and the objective too when monitor_obj
     converged = rel_log_change(λ, old_λ) < solution_tol &&
                 support_change(R, old_R) < solution_tol * L &&
                 abs(η - old_η) < solution_tol
@@ -283,28 +320,191 @@ function train(λ0::Vector{Float64}, R0::Matrix{Float64}, η0::Float64,
 end
 
 # ---------------------------------------------------------------------
-# Data-driven penalty γ.  Calibrates the slab to the asymptotic
-# q-quantile of the largest |sample Pearson correlation| under a
-# diagonal (independence) null.  By the Jiang / Cai–Jiang extreme-value
-# law, with L_n = max_{i<j}|ρ̂_ij|,
-#     n·L_n² − 4log p + loglog p  ⇒  Gumbel,  CDF exp(−(8π)^{−1/2}e^{−y/2}),
-# whose q-quantile inverts to
-#     ρ_max(q) = √( [−log(8π) − 2log(−log q) + 4log p − loglog p] / n ).
-# Then γ ≈ (n−1)·ρ_max(q) thresholds spurious correlations.
-# (Asymptotic in (n, p); the radicand is clamped at 0 and the
-# correlation at 1 for robustness at small p / small q.)
+# Data-driven penalty γ̄_q(m, d̄): the q-quantile of the limit law, under a
+# diagonal (independence) truth, of the lower bound
+#     γ̄(m, d̄) = max{γ₁(m, d̄), γ₂(m)}
+# of the forest theorem (the extension of the matching theorem to forests with
+# at most m edges and maximum degree at most d̄).
+#
+# By the lemma on the joint limit law of the ordered sample correlations,
+# {ℓ F̄_n(|ρ_n|_(k))}_{k≤m} ⇒ (Γ_k)_{k≤m} with Γ_k = E_1+…+E_k, E_i iid
+# standard exponential and ℓ = binomial(p,2).  Substituting
+# |ρ_n|_(k) = F̄_n^{-1}(Γ_k/ℓ) =: ϱ_k and w_(k) = 1/(1 − ϱ_k²) in γ̄(m, d̄) gives
+#     γ₁(m, d̄) = (n−1) max_{c, labelling} ϱ_{k₀} √(ω_i(c) ω_j(c)),
+#     ω_i(c)   = (1 + Σ_{k∈Kᵇᵢ} (w_(k) − 1)) · ν[(1+τᵢ)/2 (log w_(k₀) + Σ_{k∈Kˢᵢ} log w_(k))],
+#     γ₂(m)    = 1 + (1/ℓ) Σ_{k=1}^m w_(k)^{(n−1)/2},
+# with ν(x) = x/(1 − e^{−x}), and the maximum running over the configurations
+# c of the forest theorem and their labellings.  Only ranks k ≤ N_c ≤ m enter,
+# so m draws Γ_1, …, Γ_m per replicate suffice.  γ̄_q(m, d̄) depends on the
+# data only through n and p.
+#
+# F̄_n is inverted through the Student form of theorem 5.1.3 of Muirhead:
+#     F̄_n^{-1}(v) = z_v / √(n − 2 + z_v²),   z_v = (1 − v/2)-quantile of t_{n−2},
+# so 1 − ϱ_k² = (n−2)/(n−2 + z²) is evaluated directly (no cancellation when
+# ϱ_k ≈ 1, which is where γ₂ is largest).  Convention of the paper: ϱ_k := 0
+# when Γ_k > ℓ, where F̄_n^{-1} is undefined; then w_(k) = 1.
+#
+# Two reductions keep the maximum exact and cheap.
+#  * Only maximal configurations are needed.  Adding an edge to a configuration
+#    and giving it the new rank N_c + 1 keeps every other rank, and can only
+#    increase ω_i ω_j (w − 1 ≥ 0, log w ≥ 0, ν increasing).  Switching τ from
+#    0 to 1 changes no rank and also increases ω.  So the maximum over all
+#    configurations equals the maximum over those that admit no such move.
+#  * Exchanging i and j leaves ϱ_{k₀} √(ω_i ω_j) unchanged, so one labelling of
+#    each mirrored pair is kept.
+# A labelling is stored as (k₀, τᵢ, Kᵇᵢ, Kˢᵢ, τⱼ, Kᵇⱼ, Kˢⱼ), rank sets as
+# bitmasks (bit k−1 ↔ rank k).  Per replicate, Σ(w − 1) and Σ log w are
+# tabulated over all 2^m bitmasks, ν is evaluated once per distinct (τ, k₀, Kˢ),
+# and each labelling costs four lookups and five multiplications.  The table
+# depends only on (m, d̄) and is memoized.  Its size grows quickly with m
+# (at d̄ = m: 791 labellings for m = 5, 3983 for m = 6, 19297 for m = 7).
+#
+# With d̄ = 1 the table has the single labelling k₀ = 1, Kᵇ = Kˢ = ∅, τ = 0,
+# and γ₁(m, 1) is the threshold γ₁ of the matching theorem.
 # ---------------------------------------------------------------------
-function γ_q(n::Int, p::Int, q::Float64)
-  L = p * (p - 1) / 2
-  radicand = -log(8 * π) - 2 * log(-log(q)) + 4 * log(p) - log(log(p))
-  ρmax_q = sqrt(max(0.0, radicand) / n)
-  if ρmax_q < 1
-    g_local = (n - 1) * ρmax_q
-    g_single = (1 - ρmax_q^2)^(1 - n / 2) / (ℯ * L)
-    return max(g_local, g_single)
-  else
-    return Inf
+struct _ForestTable
+  k₀::Vector{Int}     # per labelling: rank of the small edge (i, j)
+  Kbi::Vector{Int}    # per labelling: bitmask of Kᵇᵢ
+  Kbj::Vector{Int}    # per labelling: bitmask of Kᵇⱼ
+  ιi::Vector{Int}     # per labelling: index of the ν key of endpoint i
+  ιj::Vector{Int}     # per labelling: index of the ν key of endpoint j
+  τν::Vector{Int}     # per ν key: τ
+  k₀ν::Vector{Int}    # per ν key: k₀
+  Ksν::Vector{Int}    # per ν key: bitmask of Kˢ
+end
+
+const _FOREST_TABLES = Dict{Tuple{Int,Int},_ForestTable}()   # memoized per (m, d̄)
+const _FOREST_TABLES_LOCK = ReentrantLock()
+
+_νf(x::Float64) = x > 0 ? x / -expm1(-x) : 1.0    # ν(x) = x/(1 − e^{−x}), ν(0) = 1
+
+# Subsets of `mask` with exactly k elements.
+function _submasks(mask::Int, k::Int)
+  out = Int[]
+  s = mask
+  while true
+    count_ones(s) == k && push!(out, s)
+    s == 0 && break
+    s = (s - 1) & mask
   end
+  return out
+end
+
+function _forest_table(m::Int, d̄::Int)
+  # c = (dᵇᵢ, dˢᵢ, τᵢ, dᵇⱼ, dˢⱼ, τⱼ), subject to the constraints defining a configuration
+  admissible(c) = c[2] ≥ 1 && c[5] ≥ 1 && c[3] ≤ min(c[1], 1) && c[6] ≤ min(c[4], 1) &&
+                  c[1] + c[2] ≤ d̄ && c[4] + c[5] ≤ d̄ &&
+                  c[1] + c[2] + c[4] + c[5] - 1 + c[3] + c[6] ≤ m
+
+  k₀ = Int[]; Kbi = Int[]; Kbj = Int[]; ιi = Int[]; ιj = Int[]
+  τν = Int[]; k₀ν = Int[]; Ksν = Int[]
+  keyidx = Dict{NTuple{3,Int},Int}()
+  function key!(τ, k, Ks)
+    get!(keyidx, (τ, k, Ks)) do
+      push!(τν, τ); push!(k₀ν, k); push!(Ksν, Ks)
+      length(τν)
+    end
+  end
+
+  for dbi in 0:d̄, dsi in 1:d̄, τi in 0:1, dbj in 0:d̄, dsj in 1:d̄, τj in 0:1
+    c = (dbi, dsi, τi, dbj, dsj, τj)
+    admissible(c) || continue
+    any(t -> admissible(ntuple(s -> c[s] + (s == t), 6)), 1:6) && continue   # not maximal
+    Nc = dbi + dsi + dbj + dsj - 1
+    full = (1 << Nc) - 1
+    for k in 1:Nc
+      rest = full ⊻ (1 << (k - 1))
+      for Bi in _submasks(rest, dbi), Si in _submasks(rest ⊻ Bi, dsi - 1),
+          Bj in _submasks(rest ⊻ Bi ⊻ Si, dbj)
+        Sj = rest ⊻ Bi ⊻ Si ⊻ Bj
+        isless((τj, Bj, Sj), (τi, Bi, Si)) && continue   # keep one of each i↔j mirror pair
+        push!(k₀, k); push!(Kbi, Bi); push!(Kbj, Bj)
+        push!(ιi, key!(τi, k, Si)); push!(ιj, key!(τj, k, Sj))
+      end
+    end
+  end
+  return _ForestTable(k₀, Kbi, Kbj, ιi, ιj, τν, k₀ν, Ksν)
+end
+
+function _forest_table_cached(m::Int, d̄::Int)
+  lock(_FOREST_TABLES_LOCK) do
+    get!(() -> _forest_table(m, d̄), _FOREST_TABLES, (m, d̄))
+  end
+end
+
+function γ_q_forest(n::Int, p::Int, q::Float64; m::Int=5, d̄::Int=2, nreps::Int=20_000,
+  rng::AbstractRNG=default_rng())
+
+  n ≥ 3 || throw(ArgumentError("γ_q_forest needs n ≥ 3 (F̄_n has n−2 df); got n = $n"))
+  p ≥ 2 || throw(ArgumentError("γ_q_forest needs p ≥ 2; got p = $p"))
+  0 < q < 1 || throw(ArgumentError("γ_q_forest needs q ∈ (0,1); got q = $q"))
+  1 ≤ m ≤ p - 1 || throw(ArgumentError("γ_q_forest needs 1 ≤ m ≤ p − 1; got m = $m"))
+  1 ≤ d̄ ≤ m || throw(ArgumentError("γ_q_forest needs 1 ≤ d̄ ≤ m; got d̄ = $d̄"))
+
+  tab = _forest_table_cached(m, d̄)
+  nkeys = length(tab.τν)
+  nlab = length(tab.k₀)
+
+  ν = n - 2                       # degrees of freedom of the Student form
+  ℓ = p * (p - 1) / 2
+  half = (n - 1) / 2
+  u = Vector{Float64}(undef, m)   # u_k = 1 − ϱ_k² = 1/w_(k)
+  r² = Vector{Float64}(undef, m)  # ϱ_k²
+  bw = Vector{Float64}(undef, m)  # w_(k) − 1
+  lw = Vector{Float64}(undef, m)  # log w_(k)
+  B = zeros(1 << m)               # B[K+1] = Σ_{k∈K} (w_(k) − 1)
+  S = zeros(1 << m)               # S[K+1] = Σ_{k∈K} log w_(k)
+  νv = Vector{Float64}(undef, nkeys)
+  g = Vector{Float64}(undef, nreps)
+
+  @inbounds for b in 1:nreps
+    Γ = 0.0
+    for k in 1:m
+      Γ += randexp(rng)                       # Γ_k = E_1 + … + E_k
+      v = Γ / ℓ
+      if v < 1
+        z = tdistinvcdf(ν, 1 - v / 2)
+        den = ν + z * z
+        u[k] = ν / den
+        r²[k] = z * z / den
+      else
+        u[k] = 1.0                            # ϱ_k := 0
+        r²[k] = 0.0
+      end
+      bw[k] = r²[k] / u[k]
+      lw[k] = -log(u[k])
+    end
+
+    # subset sums over all bitmasks, each from the mask without its lowest bit
+    for K in 1:(1 << m) - 1
+      k = trailing_zeros(K) + 1
+      K′ = K & (K - 1)
+      B[K + 1] = B[K′ + 1] + bw[k]
+      S[K + 1] = S[K′ + 1] + lw[k]
+    end
+
+    for t in 1:nkeys
+      νv[t] = _νf((1 + tab.τν[t]) / 2 * (lw[tab.k₀ν[t]] + S[tab.Ksν[t] + 1]))
+    end
+
+    best = 0.0                                # max of ϱ_{k₀}² ω_i ω_j
+    for l in 1:nlab
+      cand = r²[tab.k₀[l]] * (1 + B[tab.Kbi[l] + 1]) * νv[tab.ιi[l]] *
+             (1 + B[tab.Kbj[l] + 1]) * νv[tab.ιj[l]]
+      best = max(best, cand)
+    end
+    γ₁ = (n - 1) * sqrt(best)
+
+    s = 0.0
+    for k in 1:m
+      s += u[k]^(-half)
+    end
+    γ₂ = 1 + s / ℓ
+
+    g[b] = max(γ₁, γ₂)
+  end
+
+  return quantile!(g, q)                      # quantile! sorts g in place
 end
 
 # ---------------------------------------------------------------------
@@ -316,7 +516,8 @@ function _mBayR_fit_usage()
     passed as keyword arguments:
         mBayR_fit(X = data)                     # X is the n × p data matrix
         mBayR_fit(n = size(X, 1), S = cov(X))   # S is the p × p sample covariance
-    Optional keywords: γ, q, criterion, γ_ebic, n_path, γ0, Ω0, diag_cmp.
+    Optional keywords: γ, q, criterion, γ_ebic, n_path, γ0, Ω0, diag_cmp,
+    γ_grid, K, span.
     If both X and (n, S) are given, X takes precedence.""")
   return nothing
 end
@@ -335,7 +536,8 @@ end
 #
 # Choice of the slab penalty γ (unless γ is pinned explicitly) is governed by
 # `criterion`:
-#   :fsr   (default) γ = γ_q(n, p, q), the finite-sample extreme-value calibration.
+#   :fsr   (default) γ = γ_q_forest(n, p, q), the finite-sample extreme-value
+#          calibration.
 #   :bic   γ chosen over a grid by minimizing the Gaussian BIC.
 #   :ebic  γ chosen over a grid by minimizing the Extended BIC (Foygel & Drton
 #          2010) — BIC plus a log-p complexity charge per edge, `γ_ebic` ∈ [0,1].
@@ -344,7 +546,7 @@ end
 #          de-biasing, lets a dense fit inflate the singular-ρ likelihood; EBIC
 #          demands stronger per-edge evidence and stays conservative when n < p.
 # An explicit `γ` overrides `criterion` (fits directly at that γ).  For :bic/:ebic
-# the grid keywords `γ_grid`, `K`, `span` control the candidate set (see mBayR_bic).
+# the grid keywords `γ_grid`, `K`, `span` control the candidate set (see _ic_select).
 #
 #   γ       : penalty strength; if `nothing`, chosen per `criterion`
 #   q       : upper quantile for the :fsr calibration / grid anchor (default 0.99)
@@ -365,10 +567,11 @@ function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.9
   γ_grid=nothing, K::Int=25, span::Float64=8.0)
 
   # sufficient statistics (n, p, ρ, σ) from X, or from (n, S); X takes precedence.
-  # ρ is the unit-diagonal correlation matrix; σᵢ = √Sᵢᵢ returns λ to the data scale.
+  # ρ is the unit-diagonal correlation matrix, stored as a plain symmetric Matrix
+  # (upper triangle mirrored); σᵢ = √Sᵢᵢ returns λ to the data scale.
   if X isa AbstractMatrix
     n, p = size(X)
-    ρ = Symmetric(cor(X))
+    ρ = Matrix(Symmetric(cor(X)))
     σ = std.(eachcol(X), corrected=false)
   elseif n isa Integer && n ≥ 1 && S isa AbstractMatrix && size(S, 1) == size(S, 2)
     n = Int(n)
@@ -378,7 +581,7 @@ function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.9
     @inbounds for i in 1:p
       C[i, i] = 1.0                                # exact unit diagonal
     end
-    ρ = Symmetric(C)
+    ρ = Matrix(Symmetric(C))
   else
     return _mBayR_fit_usage()
   end
@@ -395,11 +598,7 @@ function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.9
     return (lambda=sel.lambda, R=sel.R, eta=sel.eta, gamma=sel.gamma)
   end
 
-  γend::Float64 = isnothing(γ) ? γ_q(n, p, q) : Float64(γ)   # :fsr, or explicit γ
-  if !isfinite(γend)
-    λ = (sqrt(1 - 1 / n) .* ones(p)) ./ σ
-    return (lambda=λ, R=zeros(p, p), eta=0.0, gamma=γend)
-  end
+  γend::Float64 = isnothing(γ) ? γ_q_forest(n, p, q) : Float64(γ)   # :fsr, or explicit γ
   γini::Float64 = isnothing(γ0) ? sqrt(n) : Float64(γ0)
 
   # initial state.  A warm start may be given as a precision Ω0 (standardized
@@ -468,10 +667,9 @@ end
 function ic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
   n::Int, ρ::AbstractMatrix{Float64}; criterion::Symbol=:bic, γ_ebic::Float64=0.5)
   p = length(λ)
-  Θ = I - R
-  ld = logdet(Θ)
+  ld, quad = logdet_and_quad(λ, R, ρ)
   isfinite(ld) || return Inf
-  ℓ = n * (sum(log, λ) + 0.5 * (ld - dot(λ, (ρ .* Θ) * λ)))
+  ℓ = n * (sum(log, λ) + 0.5 * (ld - quad))
   edges = 0
   @inbounds for j in 2:p, i in 1:j-1
     R[i, j] != 0 && (edges += 1)
@@ -482,13 +680,13 @@ function ic_score(λ::Vector{Float64}, R::AbstractMatrix{Float64},
 end
 
 # ---------------------------------------------------------------------
-# IC γ-selection over a grid (shared by mBayR_fit's :bic/:ebic path and by
-# mBayR_bic).  Each candidate γ is fit independently from a cold diagonal start
-# with its own continuation ramp — the support is never carried between
-# candidates, since the support IS the IC penalty term (warm-starting would let
-# an edge entering at a small γ inflate the dimension of every larger-γ fit).
-# The default grid is log-spaced, brackets γ_q(n, p, q) by `span` in each
-# direction (falling back to √(n log p) when γ_q is not finite), and `K` points.
+# IC γ-selection over a grid (mBayR_fit's :bic/:ebic path).  Each candidate γ
+# is fit independently from a cold diagonal start with its own continuation
+# ramp — the support is never carried between candidates, since the support IS
+# the IC penalty term (warm-starting would let an edge entering at a small γ
+# inflate the dimension of every larger-γ fit).
+# The default grid is log-spaced, brackets γ_q_forest(n, p, q) by `span` in each
+# direction, and has `K` points.
 # Returns (lambda, R, eta, gamma, ic, grid, ics); λ on the DATA scale.
 # ---------------------------------------------------------------------
 function _ic_select(n::Int, p::Int, ρ::AbstractMatrix{Float64}, σ::Vector{Float64};
@@ -498,9 +696,7 @@ function _ic_select(n::Int, p::Int, ρ::AbstractMatrix{Float64}, σ::Vector{Floa
   grid = if γ_grid !== nothing
     sort!(collect(Float64, γ_grid))
   else
-    a = γ_q(n, p, q)
-    a = isfinite(a) ? a : sqrt(n * log(p))
-    a .* exp.(LinRange(-log(span), log(span), K))
+    γ_q_forest(n, p, q) .* exp.(LinRange(-log(span), log(span), K))
   end
 
   bestλ = sqrt(1 - 1 / n) .* ones(p)             # correlation-scale diagonal fallback
