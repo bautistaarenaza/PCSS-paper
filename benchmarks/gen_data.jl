@@ -1,13 +1,22 @@
 # =====================================================================
 # gen_data.jl — end-to-end data generation for the structure comparison.
 #
-#   1. build_truths()    : structured ground-truth precisions (torus vs ER,
-#                          matched on degree & signal) -> truths/p_<p>_<structure>.h5
-#   2. build_datasets()  : Gaussian samples X (rows ~ N(0, Θ⁻¹)) drawn from
+#   1. build_truths()    : structured ground-truth precisions (torus, ER and
+#                          preferential attachment, matched on degree; torus and
+#                          ER also on signal) -> truths/p_<p>_<structure>.h5
+#   2. check_truths()    : verifies every stored truth replicate (edge count,
+#                          magnitudes, positive definiteness)
+#   3. build_datasets()  : Gaussian samples X (rows ~ N(0, Θ⁻¹)) drawn from
 #                          every stored truth replicate -> data/p_<p>_<structure>.h5
 #
-# Storage mirrors gen_structures.jl: TWO HDF5 files per dimension p (one per
-# structure), one content-addressed group per configuration.  A dataset group
+# Signal ladders.  Structures in the same entry of STRUCTURE_GROUPS share one
+# signal ladder (the largest feasible signal is the min over the group).
+# Preferential attachment has its own ladder, because its hubs lower its
+# feasible signal; the torus/ER ladder is therefore the same as before it was
+# added, and existing torus/ER truths and data are reused (skipped).
+#
+# Storage mirrors gen_structures.jl: one HDF5 file per (p, structure), one
+# content-addressed group per configuration.  A dataset group
 # reuses the truth's key with an appended sample size, e.g.
 #   truth group  "m0000128_s01000"
 #   data  group  "m0000128_s01000_n00000256"
@@ -20,7 +29,7 @@
 #
 # Usage:
 #   julia gen_data.jl                      # runs the whole pipeline
-#   include("gen_data.jl"); build_truths(); build_datasets()   # interactive
+#   include("gen_data.jl"); build_truths(); check_truths(); build_datasets()
 # =====================================================================
 
 include("structures.jl")            # brings in LinearAlgebra, Random, HDF5, Printf
@@ -28,7 +37,9 @@ include("structures.jl")            # brings in LinearAlgebra, Random, HDF5, Pri
 # cfg_key / theta_from_utri / sample_X, etc.
 
 # ---- configuration ---------------------------------------------------
-const DIMS = [64]             # dimensions p to generate
+const DIMS = [256]            # dimensions p to generate
+# structures sharing a signal ladder; preferential attachment has its own
+const STRUCTURE_GROUPS = [(:torus, :er), (:pa,)]
 const M = 2^4                 # replicates per (structure, degree, signal)
 const TRUTHS_DIR = "truths/"
 const DATA_DIR = "data/"
@@ -39,12 +50,20 @@ const DATA_SEED = 0xD47A              # independent stream for sampling X
 sample_sizes(p::Integer) = 2 .^ ((round(Int, log2(p))-4):(round(Int, log2(p))+4))
 
 # ---- 1. ground truths ------------------------------------------------
-function build_truths(; dims=DIMS, M::Int=M, truths_dir=TRUTHS_DIR,
-  base_seed::Integer=TRUTH_SEED, overwrite::Bool=false)
-  for p in dims
-    generate_structure_bank(p; grid=sensible_grid(p), M=M,
-      truths_dir=truths_dir, base_seed=base_seed,
+function build_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, M::Int=M,
+  truths_dir=TRUTHS_DIR, base_seed::Integer=TRUTH_SEED, overwrite::Bool=false)
+  for p in dims, group in groups
+    generate_structure_bank(p; grid=sensible_grid(p; structures=group),
+      structures=group, M=M, truths_dir=truths_dir, base_seed=base_seed,
       overwrite=overwrite)
+  end
+  return nothing
+end
+
+"Run check_bank on every (p, structure) truths file; errors on any bad replicate."
+function check_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, truths_dir=TRUTHS_DIR)
+  for p in dims, group in groups, s in group
+    check_bank(truths_dir, p, s)
   end
   return nothing
 end
@@ -156,10 +175,10 @@ end
 # ---- run -------------------------------------------------------------
 function main(; compress::Int=4, overwrite::Bool=false)
   build_truths(; overwrite=overwrite)
+  check_truths()                       # stop before sampling if a truth is wrong
   build_datasets(; compress=compress, overwrite=overwrite)
 end
 
 if abspath(PROGRAM_FILE) == @__FILE__
   main()
 end
-

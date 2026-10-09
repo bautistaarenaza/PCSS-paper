@@ -2,9 +2,10 @@ using LinearAlgebra, Random, HDF5, Printf
 
 # =====================================================================
 # Structured ground truths for comparing GRAPH STRUCTURE at matched
-# density and signal.  Two stochastic generators —
+# density and signal.  Three stochastic generators —
 #   :torus   geometric graph on the unit torus (the m shortest pairs),
-#   :er      Erdős–Rényi (m uniformly random pairs) —
+#   :er      Erdős–Rényi (m uniformly random pairs),
+#   :pa      preferential attachment (Barabási–Albert growth, exactly m edges) —
 # are built to share, for a given p:
 #   * the SAME edge count m = round(h·L), L = p(p−1)/2  ⇒ identical density,
 #   * the SAME partial-correlation magnitude `signal` on every edge,
@@ -12,11 +13,14 @@ using LinearAlgebra, Random, HDF5, Printf
 #
 # Positive-definiteness.  Θ = I − R is PD iff λ_max(R) < 1.  That threshold
 # depends on structure, so exact magnitude/density matching is only possible
-# where BOTH structures are PD without modification.  `sensible_grid`
-# returns exactly that feasible region (found by spectral probing). Inside
-# it, generation keeps the magnitude exact by resampling the graph, so density
-# and signal are matched exactly.  If a draw cannot be made PD within
-# `max_tries`, `draw_truth` raises an error rather than altering the signal.
+# where ALL structures sharing a signal ladder are PD without modification.
+# `sensible_grid` returns exactly that feasible region (found by spectral
+# probing). Inside it, generation keeps the magnitude exact by resampling the
+# graph, so density and signal are matched exactly.  If a draw cannot be made
+# PD within `max_tries`, `draw_truth` raises an error rather than altering the
+# signal.  :torus and :er share one ladder.  The hubs of :pa lower its largest
+# feasible signal, so :pa gets a ladder of its own (sensible_grid(p;
+# structures=(:pa,))), which leaves the torus/ER ladder unchanged.
 #
 # This file produces the ground-truth PARTIAL CORRELATIONS (Θ = I − R is
 # recovered as I minus them); sampling data X is left to `sample_X` /
@@ -52,7 +56,101 @@ function torus_support(p::Int, m::Int, rng::AbstractRNG)
   return P[partialsortperm(dist, 1:m)]       # the m nearest pairs
 end
 
-const SUPPORT = Dict(:er => er_support, :torus => torus_support)
+# ---- preferential attachment ----------------------------------------------
+# Start from a complete graph on s vertices, then add the remaining p − s
+# vertices one at a time.  New vertex t is joined to k_t distinct earlier
+# vertices, drawn one after another without replacement, each with probability
+# proportional to its degree before t arrived.  Every edge created at step t
+# contains t, so no edge is created twice and
+#     m = s(s−1)/2 + Σ_t k_t   exactly.
+# The k_t are ⌊q/(p−s)⌋ or ⌈q/(p−s)⌉ (q = m − s(s−1)/2), with the larger
+# value given to a random subset of the new vertices so the total is m.
+# Vertex labels are randomly permuted at the end, so the hubs are not the
+# lowest indices (torus and ER labels carry no order either).
+
+"""
+    pa_seed_size(p, m)
+
+Size `s` of the complete starting graph of `pa_support`: the smallest `s ≥ 2`
+whose new vertices are joined to at most `s − 1` earlier vertices each, i.e.
+`⌈q/(p − s)⌉ ≤ s − 1` with `q = m − s(s−1)/2`.  This makes the starting graph a
+complete graph on (number of edges per new vertex) + 1 vertices: a triangle
+when every new vertex brings one edge.  Errors if some new vertex would get no
+edge (mean degree too small for this construction).
+"""
+function pa_seed_size(p::Int, m::Int)
+  L = p * (p - 1) ÷ 2
+  1 ≤ m ≤ L || error("pa_seed_size: need 1 ≤ m ≤ $L, got m = $m")
+  m == L && return p                       # complete graph, no new vertices
+  for s in 2:p-1
+    q = m - s * (s - 1) ÷ 2                # edges brought by the p − s new vertices
+    q < p - s && break                     # q − (p − s) only decreases with s
+    cld(q, p - s) ≤ s - 1 && return s
+  end
+  error("pa_support: p = $p, m = $m leaves some new vertex without an edge " *
+        "(preferential attachment needs mean degree ≳ 2)")
+end
+
+# index in 1:n drawn with probability ∝ w[1:n] (w ≥ 0, not all zero)
+function weighted_draw(w::AbstractVector{Float64}, n::Int, rng::AbstractRNG)
+  u = rand(rng) * sum(view(w, 1:n))
+  acc = 0.0
+  @inbounds for j in 1:n
+    acc += w[j]
+    u < acc && return j                    # zero-weight entries never selected
+  end
+  @inbounds for j in n:-1:1                # round-off: last positive weight
+    w[j] > 0 && return j
+  end
+  error("weighted_draw: all weights are zero")
+end
+
+"Preferential-attachment support: exactly m distinct edges (see block comment)."
+function pa_support(p::Int, m::Int, rng::AbstractRNG)
+  m = clamp(m, 0, p * (p - 1) ÷ 2)
+  m == 0 && return Tuple{Int,Int}[]
+  s = pa_seed_size(p, m)
+  edges = Tuple{Int,Int}[]
+  sizehint!(edges, m)
+  deg = zeros(Int, p)
+  for j in 2:s, i in 1:j-1                 # complete starting graph
+    push!(edges, (i, j))
+    deg[i] += 1
+    deg[j] += 1
+  end
+  n_new = p - s
+  if n_new > 0
+    q = m - length(edges)
+    k = fill(q ÷ n_new, n_new)             # edges brought by each new vertex
+    k[randperm(rng, n_new)[1:(q-sum(k))]] .+= 1
+    w = zeros(Float64, p)
+    chosen = Int[]
+    for (idx, t) in enumerate(s+1:p)
+      @inbounds for j in 1:t-1
+        w[j] = deg[j]                      # degrees before t arrives
+      end
+      empty!(chosen)
+      for _ in 1:k[idx]
+        j = weighted_draw(w, t - 1, rng)
+        push!(chosen, j)
+        w[j] = 0.0                         # without replacement
+      end
+      for j in chosen
+        push!(edges, (j, t))
+        deg[j] += 1
+      end
+      deg[t] += k[idx]
+    end
+  end
+  perm = randperm(rng, p)                  # random relabeling of the vertices
+  edges = [(min(perm[i], perm[j]), max(perm[i], perm[j])) for (i, j) in edges]
+  (length(edges) == m && allunique(edges)) ||
+    error("pa_support: produced $(length(edges)) edges " *
+          "($(length(unique(edges))) distinct), expected $m")
+  return edges
+end
+
+const SUPPORT = Dict(:er => er_support, :torus => torus_support, :pa => pa_support)
 
 # ---- assemble R and a PD ground truth -------------------------------------
 "Symmetric R (zero diagonal) with ±signal on `edges`."
@@ -105,8 +203,9 @@ end
 # max-feasible signal, and take the `min_pass`-th largest (matching the relaxed
 # keep-rule: a signal is "feasible" if ≥ min_pass of the probes admit it).
 # `min_pass = 1` is most permissive (luckiest draw), `min_pass = n_probe` most
-# conservative (all draws). s_max(deg) is the min of this over both structures,
-# since both are generated at each point.
+# conservative (all draws). s_max(deg) is the min of this over `structures`,
+# since all of them are generated at each point.  Call it with
+# structures=(:pa,) to give preferential attachment its own ladder.
 #
 # Returns points as NamedTuples (degree, signal, m_edges, h, signal_max).
 # Reproducible: probing uses a fixed-seed RNG by default.
@@ -202,6 +301,9 @@ function generate_structure_bank(p::Int;
           @inbounds for (k, (i, j)) in enumerate(utri)
             utriRs[k, rep] = R[i, j]
           end
+          nz = count(!iszero, view(utriRs, :, rep))
+          nz == pt.m_edges || error("structure $s, replicate $rep: $nz edges " *
+                                    "stored, expected $(pt.m_edges)")
         end
         grp = create_group(fid, g)
         grp["utriRs"] = utriRs
@@ -257,6 +359,70 @@ function load_truth(truths_dir::AbstractString, p::Integer, structure::Symbol,
   end
 end
 
+"Vertex degrees of the graph whose strict upper triangle is `col` (same order as utriRs)."
+function degrees_from_utri(col::AbstractVector{<:Real}, p::Int)
+  deg = zeros(Int, p)
+  k = 0
+  @inbounds for j in 2:p, i in 1:j-1
+    k += 1
+    if col[k] != 0
+      deg[i] += 1
+      deg[j] += 1
+    end
+  end
+  return deg
+end
+
+"""
+    check_bank(truths_dir, p, structure)
+
+Verify every stored replicate of one truths bank: exactly `m_edges` nonzero
+partial correlations, each of magnitude `signal`, and Θ = I − R positive
+definite.  Prints one line per configuration (mean degree, median over the
+replicates of the smallest and largest degree, smallest eigenvalue of Θ) and
+errors if any replicate fails.
+"""
+function check_bank(truths_dir::AbstractString, p::Integer, structure)
+  file = bank_path(truths_dir, p, structure)
+  isfile(file) || error("truths bank not found: $file")
+  nbad = 0
+  @printf("%s\n  %-17s %7s %7s %8s %8s %10s\n", file, "group", "mean d",
+    "|r|", "min deg", "max deg", "min eig Θ")
+  h5open(file, "r") do fid
+    for g in sort(keys(fid))
+      a = attributes(fid[g])
+      m = Int(read(a["m_edges"]))
+      sig = Float64(read(a["signal"]))
+      U = read(fid[g]["utriRs"])
+      dmin = Int[]
+      dmax = Int[]
+      emin = Inf
+      for rep in axes(U, 2)
+        col = view(U, :, rep)
+        nz = count(!iszero, col)
+        mag_ok = all(x -> x == 0 || isapprox(abs(x), sig; rtol=1e-12), col)
+        λ = eigmin(theta_from_utri(col, p))
+        emin = min(emin, λ)
+        deg = degrees_from_utri(col, p)
+        push!(dmin, minimum(deg))
+        push!(dmax, maximum(deg))
+        if nz != m || !mag_ok || λ ≤ 0
+          nbad += 1
+          @warn "bad replicate" file group = g rep edges = nz expected = m magnitudes_ok = mag_ok min_eig = λ
+        end
+      end
+      @printf("  %-17s %7.2f %7.4f %8d %8d %10.3f\n", g, 2m / p, sig,
+        round(Int, median_int(dmin)), round(Int, median_int(dmax)), emin)
+    end
+  end
+  nbad == 0 || error("check_bank: $nbad bad replicate(s) in $file")
+  println("  all replicates OK")
+  return nothing
+end
+
+# median without loading Statistics
+median_int(v) = (s = sort(v); n = length(s); isodd(n) ? s[(n+1)÷2] : (s[n÷2] + s[n÷2+1]) / 2)
+
 # ---------------------------------------------------------------------
 # Convenience: reconstruct Θ from a stored upper-triangle column, and
 # sample data X (rows ~ N(0, Θ⁻¹)) for one replicate.
@@ -276,4 +442,3 @@ function sample_X(col::AbstractVector{<:Real}, p::Int, n::Int, rng::AbstractRNG)
   Σ = Symmetric(inv(Matrix(theta_from_utri(col, p))))   # Σ = Θ⁻¹
   return randn(rng, n, p) * cholesky(Σ).U               # rows ~ N(0, Σ)
 end
-

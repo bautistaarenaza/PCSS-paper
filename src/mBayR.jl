@@ -358,9 +358,6 @@ end
 # and each labelling costs four lookups and five multiplications.  The table
 # depends only on (m, d̄) and is memoized.  Its size grows quickly with m
 # (at d̄ = m: 791 labellings for m = 5, 3983 for m = 6, 19297 for m = 7).
-#
-# With d̄ = 1 the table has the single labelling k₀ = 1, Kᵇ = Kˢ = ∅, τ = 0,
-# and γ₁(m, 1) is the threshold γ₁ of the matching theorem.
 # ---------------------------------------------------------------------
 struct _ForestTable
   k₀::Vector{Int}     # per labelling: rank of the small edge (i, j)
@@ -549,7 +546,7 @@ end
 # the grid keywords `γ_grid`, `K`, `span` control the candidate set (see _ic_select).
 #
 #   γ       : penalty strength; if `nothing`, chosen per `criterion`
-#   q       : upper quantile for the :fsr calibration / grid anchor (default 0.99)
+#   q       : upper quantile for the :fsr calibration / grid anchor (default 0.95)
 #   γ_ebic  : Extended-BIC parameter (only used when criterion = :ebic; default 0.5)
 #   n_path  : number of continuation stages (n_path = 1 ⇒ fit directly at γ)
 #   γ0      : starting penalty of the path; if `nothing`, defaults to √n.  If the
@@ -561,7 +558,7 @@ end
 #             fails to beat it in log-posterior.
 # Returns (lambda, R, eta, gamma) for every criterion, or nothing on a usage error.
 # ---------------------------------------------------------------------
-function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.99,
+function mBayR_fit(; X=nothing, n=nothing, S=nothing, γ=nothing, q::Float64=0.95,
   criterion::Symbol=:fsr, γ_ebic::Float64=0.5,
   n_path::Int=4, γ0=nothing, Ω0=nothing, diag_cmp::Bool=true,
   γ_grid=nothing, K::Int=25, span::Float64=8.0)
