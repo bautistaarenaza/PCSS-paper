@@ -1,56 +1,41 @@
 # =====================================================================
-# gen_data.jl — end-to-end data generation for the structure comparison.
+# gen_data.jl — ground truths and samples for the simulation experiments.
 #
-#   1. build_truths()    : structured ground-truth precisions (torus, ER and
-#                          preferential attachment, matched on degree; torus and
-#                          ER also on signal) -> truths/p_<p>_<structure>.h5
-#   2. check_truths()    : verifies every stored truth replicate (edge count,
-#                          magnitudes, positive definiteness)
-#   3. build_datasets()  : Gaussian samples X (rows ~ N(0, Θ⁻¹)) drawn from
-#                          every stored truth replicate -> data/p_<p>_<structure>.h5
+#   1. build_truths()    ground truths  -> truths/p_<p>_<structure>.h5
+#   2. check_truths()    checks every stored ground truth
+#   3. build_datasets()  samples from N_p(0, (Ω*)⁻¹) -> data/p_<p>_<structure>.h5
 #
-# Signal ladders.  Structures in the same entry of STRUCTURE_GROUPS share one
-# signal ladder (the largest feasible signal is the min over the group).
-# Preferential attachment has its own ladder, because its hubs lower its
-# feasible signal; the torus/ER ladder is therefore the same as before it was
-# added, and existing torus/ER truths and data are reused (skipped).
+# Torus and Erdős–Rényi share the magnitudes r*, and preferential attachment
+# has its own (STRUCTURE_GROUPS).
 #
-# Storage mirrors gen_structures.jl: one HDF5 file per (p, structure), one
-# content-addressed group per configuration.  A dataset group
-# reuses the truth's key with an appended sample size, e.g.
-#   truth group  "m0000128_s01000"
-#   data  group  "m0000128_s01000_n00000256"
-# so a dataset is trivially traceable to the truth it came from.  Dataset
-# replicate m is sampled from truth replicate m (column m of utriRs), so X
-# and its ground-truth partial correlations are paired by index.
+# A dataset group is named after its ground-truth group plus n, e.g.
+#   truths  "m0000128_s01000"
+#   data    "m0000128_s01000_n00000256"
+# and dataset replicate m is drawn from ground truth m.
 #
-# Reproducible: truths use gen_structures' base_seed; sampling uses a
-# separate DATA_SEED stream keyed by (p, structure, m_edges, signal, n, rep).
+# Ground truths use TRUTH_SEED and samples use DATA_SEED, each hashed with the
+# configuration and the replicate.
 #
 # Usage:
-#   julia gen_data.jl                      # runs the whole pipeline
+#   julia gen_data.jl
 #   include("gen_data.jl"); build_truths(); check_truths(); build_datasets()
 # =====================================================================
 
-include("structures.jl")            # brings in LinearAlgebra, Random, HDF5, Printf
-# and sensible_grid / generate_structure_bank /
-# cfg_key / theta_from_utri / sample_X, etc.
+include("structures.jl")
 
-# ---- configuration ---------------------------------------------------
-const DIMS = [256]            # dimensions p to generate
-# structures sharing a signal ladder; preferential attachment has its own
+const DIMS = [256]
 const STRUCTURE_GROUPS = [(:torus, :er), (:pa,)]
-const M = 2^4                 # replicates per (structure, degree, signal)
+const N_TRUTHS = 2^4               # ground truths per (structure, degree, magnitude)
 const TRUTHS_DIR = "truths/"
 const DATA_DIR = "data/"
-const TRUTH_SEED = 0x5712              # = generate_structure_bank default base_seed
-const DATA_SEED = 0xD47A              # independent stream for sampling X
+const TRUTH_SEED = 0x5712
+const DATA_SEED = 0xD47A
 
-# sample-size ladder: powers of two from p/16 to 16p
+# n = 2^k p for k = −4, …, 4
 sample_sizes(p::Integer) = 2 .^ ((round(Int, log2(p))-4):(round(Int, log2(p))+4))
 
-# ---- 1. ground truths ------------------------------------------------
-function build_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, M::Int=M,
+# ---- ground truths ----------------------------------------------------
+function build_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, M::Int=N_TRUTHS,
   truths_dir=TRUTHS_DIR, base_seed::Integer=TRUTH_SEED, overwrite::Bool=false)
   for p in dims, group in groups
     generate_structure_bank(p; grid=sensible_grid(p; structures=group),
@@ -60,7 +45,7 @@ function build_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, M::Int=M,
   return nothing
 end
 
-"Run check_bank on every (p, structure) truths file; errors on any bad replicate."
+"Run check_bank on every truths file.  Errors if any ground truth fails."
 function check_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, truths_dir=TRUTHS_DIR)
   for p in dims, group in groups, s in group
     check_bank(truths_dir, p, s)
@@ -68,7 +53,7 @@ function check_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, truths_dir=TRUTHS_DI
   return nothing
 end
 
-# ---- 2. datasets -----------------------------------------------------
+# ---- samples ----------------------------------------------------------
 function build_datasets(; dims=DIMS, truths_dir=TRUTHS_DIR, data_dir=DATA_DIR,
   N=sample_sizes, data_seed::Integer=DATA_SEED,
   compress::Int=4, overwrite::Bool=false)
@@ -76,12 +61,12 @@ function build_datasets(; dims=DIMS, truths_dir=TRUTHS_DIR, data_dir=DATA_DIR,
   tfiles = sort(filter(s -> startswith(s, "p_") && endswith(s, ".h5"), readdir(truths_dir)))
   dims === nothing || (tfiles = filter(f -> file_dim(f) in Set(dims), tfiles))
   isempty(tfiles) && error("no truths files in $truths_dir — run build_truths() first")
-  for f in tfiles                          # one truths file per (p, structure)
+  for f in tfiles
     tfile = joinpath(truths_dir, f)
-    dfile = joinpath(data_dir, f)        # mirror the basename into data/
+    dfile = joinpath(data_dir, f)
     h5open(tfile, "r") do tin
       h5open(dfile, "cw") do dout
-        for g in keys(tin)                       # g = truth cfg_key
+        for g in keys(tin)
           a = attributes(tin[g])
           structure = read(a["structure"])
           signal = read(a["signal"])
@@ -91,13 +76,13 @@ function build_datasets(; dims=DIMS, truths_dir=TRUTHS_DIR, data_dir=DATA_DIR,
           Mt = read(a["M"])
           p = read(a["p"])
           ns = N isa Function ? N(p) : N
-          utriRs = read(tin[g]["utriRs"])       # L × Mt
+          utriRs = read(tin[g]["utriRs"])
 
-          # Cholesky factor of Σ = Θ⁻¹ once per truth replicate (reused over n)
+          # upper Cholesky factor of Σ* = (Ω*)⁻¹, shared by all n
           U = Vector{Matrix{Float64}}(undef, Mt)
           for rep in 1:Mt
-            Θ = theta_from_utri(view(utriRs, :, rep), p)
-            U[rep] = Matrix(cholesky(Symmetric(inv(Matrix(Θ)))).U)
+            Ω = omega_from_utri(view(utriRs, :, rep), p)
+            U[rep] = Matrix(cholesky(Symmetric(inv(Matrix(Ω)))).U)
           end
 
           for n in ns
@@ -115,7 +100,6 @@ function build_datasets(; dims=DIMS, truths_dir=TRUTHS_DIR, data_dir=DATA_DIR,
             end
             grp = create_group(dout, dg)
             if compress > 0
-              # chunk per replicate slice; shuffle improves deflate on floats
               grp["Xs", chunk=(n, p, 1), shuffle=true,
                 deflate=compress] = Xs
             else
@@ -141,8 +125,8 @@ function build_datasets(; dims=DIMS, truths_dir=TRUTHS_DIR, data_dir=DATA_DIR,
   return nothing
 end
 
-# ---- read-back helpers ----------------------------------------------
-"List every stored dataset across all p_<p>_<structure>.h5 files in `data_dir`."
+# ---- read-back helpers ------------------------------------------------
+"List every stored dataset in `data_dir`."
 function read_data_manifest(data_dir=DATA_DIR)
   rows = NamedTuple[]
   for f in sort(filter(s -> startswith(s, "p_") && endswith(s, ".h5"), readdir(data_dir)))
@@ -160,7 +144,7 @@ function read_data_manifest(data_dir=DATA_DIR)
   return rows
 end
 
-"Load the data array Xs (n × p × M) for one (structure, degree, signal, n)."
+"Samples Xs (n × p × M) of one (structure, degree, signal, n)."
 function load_data(data_dir, p::Integer, structure::Symbol, degree::Real,
   signal::Real, n::Integer)
   L = p * (p - 1) ÷ 2
@@ -172,10 +156,10 @@ function load_data(data_dir, p::Integer, structure::Symbol, degree::Real,
   end
 end
 
-# ---- run -------------------------------------------------------------
+# ---- run --------------------------------------------------------------
 function main(; compress::Int=4, overwrite::Bool=false)
   build_truths(; overwrite=overwrite)
-  check_truths()                       # stop before sampling if a truth is wrong
+  check_truths()
   build_datasets(; compress=compress, overwrite=overwrite)
 end
 

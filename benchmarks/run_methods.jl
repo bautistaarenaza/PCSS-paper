@@ -1,66 +1,32 @@
 # =====================================================================
-# run_methods.jl — run several estimators over the generated datasets.
+# run_methods.jl — fit several estimators to the generated datasets.
 #
-# A single generic harness fits a set of methods over the dataset groups in
-# data/p_<p>_<structure>.h5, scoring each against the paired ground truth and
-# writing per-method estimates to estimations/<PREFIX>_p<p>_<structure>.h5.
-# Estimate m corresponds to dataset replicate m, which (via gen_data.jl)
-# corresponds to truth replicate m — estimates, data, and truth are paired by m.
+# Reads data/p_<p>_<structure>.h5 and the paired ground truths in truths/, and
+# writes one file estimations/<PREFIX>_p<p>_<structure>.h5 per method.
+# Estimate m, dataset m and ground truth m are paired.
 #
-# Which data banks are run is set by RUN_STRUCTURES and RUN_DIMS below (the
-# defaults of the `structures` and `dims` keywords).  They currently select the
-# preferential-attachment ground truths at p = 256 only (the torus and ER banks
-# were run earlier); pass `nothing` to run every bank.
+# Methods (METHODS registry, PREFIX in brackets):
+#   :glasso_ebic  GLASSO, α by EBIC                          [GLASSO_eBIC]
+#   :glasso_aic   GLASSO, α by AIC                           [GLASSO_AIC]
+#   :nr_and       nodewise regression, AND rule, MB penalty  [NR_AND_a<100α>_<σ>]
+#   :nr_or        nodewise regression, OR rule, MB penalty   [NR_OR_a<100α>_<σ>]
+#   :nr_and_ebic  nodewise regression, AND rule, EBIC        [NR_AND_eBIC]
+#   :nr_or_ebic   nodewise regression, OR rule, EBIC         [NR_OR_eBIC]
+#   :pcss         PCSS, γ = γ_q(m̄, d̄)                       [PCSS_q<100q>_n<n_path>]
+#   :pcss_ebic    PCSS, γ by EBIC                            [PCSS_eBIC_n<n_path>]
+# A new method is a `fit` adapter (X, n, p, utri) -> NamedTuple plus a `fields`
+# schema.
 #
-# Methods are entries in the METHODS registry; adding one is writing a `fit`
-# adapter (X, n, p, utri) -> NamedTuple of estimates and a `fields` schema, not
-# forking the harness.  The methods shipped here:
-#   :glasso_ebic  GLASSO, L1 penalty α chosen per replicate by eBIC   -> "GLASSO_eBIC"
-#   :glasso_aic   GLASSO, L1 penalty α chosen per replicate by AIC    -> "GLASSO_AIC"
-#                 (not in DEFAULT_METHODS; request it explicitly)
-#   :nr_and       nodewise regression (Meinshausen–Bühlmann), AND rule -> "NR_AND_a<100α>"
-#   :nr_or        nodewise regression (Meinshausen–Bühlmann), OR rule  -> "NR_OR_a<100α>"
-#   :mbayr        mBayR, penalty from the forest quantile calibration -> "mBayR_n<npath>_q<100q>"
-#   :mbayr_ebic   mBayR, penalty chosen per replicate by eBIC         -> "mBayR_eBIC_n<npath>"
+# Every method stores R̂ as partial correlations (L-vector, upper-triangle
+# order), so all methods share the same precision/recall scoring.
 #
-# GLASSO runs on the correlation matrix S = cor(X) (the standardization mBayR
-# uses internally), so the penalty is uniform across edges; the precision is
-# reduced to partial correlations before storage and scales are un-standardized
-# (λ̂_i = √Θ̂_ii/σ̂_i), matching mBayR's R / lambda outputs so all method files
-# share the lambda (p×M) + R (L×M) schema.  α plays the role mBayR's γ does.
-# Nodewise regression uses the MB2006 finite-sample penalty at level α; it stores
-# a symmetrized-coefficient R (zero off the kept edge set) so it slots into the
-# same precision/recall scoring, plus the per-node penalty it used.
-#
-# The two mBayR variants share the same output schema and differ only in how the
-# penalty γ is chosen (extreme-value quantile vs. eBIC over a γ-grid anchored at
-# that quantile).  The quantile γ_q_forest(n, p, q) depends on the data only
-# through (n, p), so it is computed once per (n, p, q) with a fixed seed and
-# shared by every replicate and both variants.
-#
-# Cached estimates.  An existing "<dataset_group>_fit" group is reused only if
-# its stored settings (the method's `attrs`) equal the current ones; otherwise
-# it is refit.  This matters because the file PREFIX encodes only some knobs
-# (e.g. GLASSO_γ_EBIC or the mBayR calibration are not in it).
-#
-# Output (estimations/<PREFIX>_p<p>_<structure>.h5), one group per dataset group:
-#   group "<dataset_group>_fit", arrays per method's `fields` schema:
-#     GLASSO_*: lambda(p×M) R(L×M) alpha(M) score(M) edges(M)
-#     mBayR*  : lambda(p×M) R(L×M) eta(M)   gamma(M)
-#     NR_*    : penalty(p×M) R(L×M) edges(M)
-#   + dataset descriptors (structure,p,degree,signal,n,m_edges,M,truth_group)
-#     and per-method settings.
-#
-# Console output: per dataset group, one header line plus one line per method
-# giving the mean precision/recall of R̂ over the group's replicates.
+# A stored group is reused only if its settings (the method's `attrs`) equal the
+# current ones.  Otherwise it is refit.
 #
 # Usage:
-#   julia -t auto run_methods.jl                              # all methods, default banks
-#   include("run_methods.jl"); run_methods()
-#   include("run_methods.jl"); run_methods(methods=[:glasso_ebic, :glasso_aic])
-#   include("run_methods.jl"); run_methods(methods=[:mbayr, :mbayr_ebic])  # both mBayR variants
-#   include("run_methods.jl"); run_methods(dims=[64], structures=[:torus, :er], overwrite=true)
-#   include("run_methods.jl"); run_methods(structures=[:torus, :er, :pa])  # all three at p = 256
+#   julia -t auto run_methods.jl
+#   include("run_methods.jl"); run_methods(methods=[:pcss, :pcss_ebic])
+#   include("run_methods.jl"); run_methods(dims=[64], structures=[:torus], overwrite=true)
 #   include("run_methods.jl"); run_methods(dims=nothing, structures=nothing)  # every bank
 # =====================================================================
 
@@ -75,43 +41,36 @@ const DATA_DIR = "data/"
 const TRUTHS_DIR = "truths/"
 const EST_DIR = "estimations/"
 
-# Data banks to run (defaults of run_methods' `structures` and `dims`).
-# `nothing` means no restriction.
-const RUN_STRUCTURES = ["pa"]
+# default banks (`nothing` = no restriction)
+const RUN_STRUCTURES = ["torus", "er", "pa"]
 const RUN_DIMS = [256]
 
-const MBAYR_PATH = joinpath(@__DIR__, "..", "src", "mBayR.jl")
+# Included at top level so that the PCSS binding exists before the adapters are
+# compiled (avoids a world-age warning under Julia ≥ 1.12).
+const PCSS_PATH = joinpath(@__DIR__, "..", "src", "PCSS.jl")
+@isdefined(PCSS) || include(PCSS_PATH)
+using .PCSS
 
-# Load mBayR at top level.  Under Julia ≥ 1.12 a binding must exist before any
-# function that references it is compiled, so deferring the include to runtime
-# triggers a world-age warning — including here avoids it.  (Cost: a GLASSO-only
-# run now also loads the mBayR module and its FastLapackInterface dependency.)
-@isdefined(mBayR) || include(MBAYR_PATH)
-using .mBayR
-
-# GLASSO penalty path (per realization, scaled to the data's correlations)
+# GLASSO
 const GLASSO_γ_EBIC = 0.5
-const N_ALPHA = 30                 # number of α values on the path
-const ALPHA_LO_FRAC = 1e-3       # smallest α as a fraction of max |off-diag S|
+const N_ALPHA = 30               # length of the α path
+const ALPHA_LO_FRAC = 1e-3       # smallest α as a fraction of max_{i<j} |S_ij|
 const GLASSO_ABSTOL = 1e-4
 const GLASSO_RELTOL = 1e-4
 const GLASSO_MAXITER = 200
 
-# Nodewise-regression (Meinshausen–Bühlmann) knobs.  The MB2006 finite-sample
-# penalty controls the expected number of falsely connected nodes at level α.
-const NR_ALPHA = 0.05        # MB familywise level (method-level knob)
-const NR_SIGMA_MODE = :residual       # noise scale σ̂_i: :residual (one refit) | :unit
-const NR_CD_MAXITER = 1000     # coordinate-descent iterations per node lasso
-const NR_CD_TOL = 1e-7       # coordinate-descent convergence tolerance
+# nodewise regression (Meinshausen–Bühlmann)
+const NR_ALPHA = 0.05            # level of the MB penalty
+const NR_SIGMA_MODE = :unit      # noise scale: :unit | :residual
+const NR_CD_MAXITER = 1000
+const NR_CD_TOL = 1e-7
 
-# strict upper-triangle index list (must match all_pairs in structures.jl)
+# strict upper-triangle pairs (same order as all_pairs in structures.jl)
 utri_pairs(p::Int) = [(i, j) for j in 2:p for i in 1:j-1]
 
-# data bank files are per (p, structure):  "p_<p>_<structure>.h5"
 file_dim(fname::AbstractString) = parse(Int, match(r"^p_(\d+)", fname).captures[1])
 file_structure(fname::AbstractString) = match(r"^p_\d+_(.+)\.h5$", fname).captures[1]
 
-# bank files in `data_dir` restricted to the requested dims and structures
 function select_banks(data_dir, dims, structures)
   files = sort(filter(s -> startswith(s, "p_") && endswith(s, ".h5"), readdir(data_dir)))
   dims === nothing || (files = filter(f -> file_dim(f) in Set(dims), files))
@@ -119,18 +78,17 @@ function select_banks(data_dir, dims, structures)
   return files
 end
 
-# current wall-clock time in Argentina (ART = UTC−3, no DST)
+# wall-clock time in Argentina (UTC−3)
 art_now() = Dates.format(now(UTC) - Hour(3), "yyyy-mm-dd HH:MM:SS")
 
 # =====================================================================
-# GLASSO solver + IC penalty selection
+# GLASSO
 # =====================================================================
 
-# Buffers reused across the α path of one replicate.
 struct GlassoBuffers{E}
-  M::Matrix{Float64}      # ρ(Z − U) − S  (overwritten by the eigensolve)
-  Θ::Matrix{Float64}      # smooth iterate
-  eigws::E                # preallocated symmetric-eigen (syevr!) workspace
+  M::Matrix{Float64}      # ρ(Z − U) − S, overwritten by the eigendecomposition
+  Θ::Matrix{Float64}
+  eigws::E                # syevr! workspace
 end
 
 function GlassoBuffers(p::Int)
@@ -138,10 +96,8 @@ function GlassoBuffers(p::Int)
   GlassoBuffers(M, zeros(p, p), HermitianEigenWs(M; vecs=true))
 end
 
-# minimize  −logdet Θ + ⟨S,Θ⟩ + α‖Θ‖₁(off-diag) by ADMM.  S is a correlation matrix.
-# (Z, U) is the split variable and scaled dual; they are read as the warm start
-# and overwritten with the solution.  Z is the sparse precision estimate (exact
-# zeros from the soft-threshold).
+# ADMM for  −logdet Θ + ⟨S, Θ⟩ + α Σ_{i≠j} |Θ_ij|.
+# (Z, U) is the warm start and is overwritten with the solution.  Z is sparse.
 function glasso_admm!(Z::Matrix{Float64}, U::Matrix{Float64}, S::AbstractMatrix{Float64},
   α::Float64, buf::GlassoBuffers;
   ρ::Float64=1.0, max_iter::Int=200, abstol::Float64=1e-6, reltol::Float64=1e-4)
@@ -149,8 +105,9 @@ function glasso_admm!(Z::Matrix{Float64}, U::Matrix{Float64}, S::AbstractMatrix{
   M, Θ = buf.M, buf.Θ
   thr = α / ρ
   for _ in 1:max_iter
+    # Θ-update
     @inbounds @. M = ρ * (Z - U) - S
-    ev, Q = syevr!(buf.eigws, 'V', 'A', 'U', M, 0.0, 0.0, 0, 0, -1.0)   # M = Q diag(ev) Q'
+    ev, Q = syevr!(buf.eigws, 'V', 'A', 'U', M, 0.0, 0.0, 0, 0, -1.0)
     @inbounds for i in 1:p
       si = sqrt((ev[i] + sqrt(ev[i]^2 + 4ρ)) / (2ρ))
       @simd for r in 1:p
@@ -160,10 +117,9 @@ function glasso_admm!(Z::Matrix{Float64}, U::Matrix{Float64}, S::AbstractMatrix{
     BLAS.syrk!('U', 'N', 1.0, Q, 0.0, Θ)
     LinearAlgebra.copytri!(Θ, 'U')
 
-    # Z-update (soft-threshold off the diagonal), dual update and the norms of
-    # the stopping rule, in one pass.  U_new = U + Θ − Z_new = (Θ + U) − Z_new.
-    r² = 0.0                                   # ‖Θ − Z‖²          (primal residual)
-    s² = 0.0                                   # ‖Z − Z_prev‖²     (dual residual / ρ)
+    # Z- and U-updates, and the norms of the stopping rule
+    r² = 0.0
+    s² = 0.0
     nΘ² = 0.0
     nZ² = 0.0
     nU² = 0.0
@@ -181,17 +137,15 @@ function glasso_admm!(Z::Matrix{Float64}, U::Matrix{Float64}, S::AbstractMatrix{
       U[i, j] = u
     end
 
-    # ---- Boyd et al. (2011) §3.3.1 stopping criterion --------------------
-    r_norm = sqrt(r²)                          # ‖primal residual‖_F
-    s_norm = ρ * sqrt(s²)                      # ‖dual residual‖_F,  s = ρ(Zᵏ − Zᵏ⁻¹)
+    # stopping rule of Boyd et al. (2011), Section 3.3.1
     ε_pri = p * abstol + reltol * sqrt(max(nΘ², nZ²))
-    ε_dual = p * abstol + reltol * ρ * sqrt(nU²)   # y = ρU
-    (r_norm ≤ ε_pri && s_norm ≤ ε_dual) && break
+    ε_dual = p * abstol + reltol * ρ * sqrt(nU²)
+    (sqrt(r²) ≤ ε_pri && ρ * sqrt(s²) ≤ ε_dual) && break
   end
   return Z
 end
 
-# precision → partial correlations:  R_ij = −Θ_ij / √(Θ_ii Θ_jj),  R_ii = 0.
+# R_ij = −Θ_ij / √(Θ_ii Θ_jj),  R_ii = 0
 function precision_to_partialcorr(Θ::AbstractMatrix{<:Real})
   p = size(Θ, 1)
   d = sqrt.(diag(Θ))
@@ -204,8 +158,7 @@ function precision_to_partialcorr(Θ::AbstractMatrix{<:Real})
   return R
 end
 
-# log-spaced α path from ALPHA_LO_FRAC·αmax up to αmax = max_{i<j}|S_ij|
-# (αmax is the empty-graph threshold).
+# log-spaced α path ending at αmax = max_{i<j} |S_ij| (empty graph)
 function alpha_path(S::AbstractMatrix{Float64})
   p = size(S, 1)
   αmax = 0.0
@@ -217,14 +170,10 @@ function alpha_path(S::AbstractMatrix{Float64})
   return exp.(LinRange(log(ALPHA_LO_FRAC * αmax), log(αmax), N_ALPHA))
 end
 
-# −2·loglikelihood (up to the model-independent constant): n·(tr SΘ − logdet Θ).
-# logdet is taken PD-safely from the spectrum (the split variable can drift off
-# the PD cone after soft-thresholding).
+# n (tr SΘ − logdet Θ), with eigenvalues floored at 1e-12
 function neg2_loglik(S::AbstractMatrix{Float64}, Θ::AbstractMatrix{Float64}, n::Int)
-  trSΘ = dot(S, Θ)                             # S, Θ symmetric ⇒ ⟨S,Θ⟩ = tr SΘ
   ev = eigvals(Symmetric(Θ))
-  logdetΘ = sum(x -> log(max(x, 1e-12)), ev)
-  return n * (trSΘ - logdetΘ)
+  return n * (dot(S, Θ) - sum(x -> log(max(x, 1e-12)), ev))
 end
 
 @inline function nnz_offdiag_upper(Θ::AbstractMatrix)
@@ -235,13 +184,11 @@ end
   return c
 end
 
-# fit GLASSO along the path; pick the precision minimizing the criterion.
-# The path is traversed from the largest α (empty graph) down, each fit
-# warm-started from the previous one.
+# GLASSO along the α path (largest α first, warm-started), selected by EBIC or AIC
 function glasso_select(S::AbstractMatrix{Float64}, n::Int; criterion::Symbol)
   p = size(S, 1)
   best_score = Inf
-  best_Θ = Matrix{Float64}(I, p, p)        # fallback: empty graph
+  best_Θ = Matrix{Float64}(I, p, p)
   best_α = NaN
   best_edges = 0
   Z = Matrix{Float64}(I, p, p)
@@ -253,7 +200,7 @@ function glasso_select(S::AbstractMatrix{Float64}, n::Int; criterion::Symbol)
     edges = nnz_offdiag_upper(Z)
     pen = criterion === :ebic ? edges * log(n) + 4 * GLASSO_γ_EBIC * edges * log(p) : 2.0 * edges
     score = neg2_loglik(S, Z, n) + pen
-    if score ≤ best_score                  # ≤ : on ties keep the smallest α
+    if score ≤ best_score                  # ties: keep the smaller α
       best_score, best_α, best_edges = score, α, edges
       copyto!(best_Θ, Z)
     end
@@ -264,11 +211,9 @@ end
 # =====================================================================
 # Method registry
 #
-# A Method bundles: the output filename PREFIX, the storage `fields` schema
-# (name => kind, kind ∈ :scalar | :vec_p | :vec_L) used to allocate, fill, and
-# write generically, per-method `attrs` (the settings, written to each group and
-# checked before reusing a cached group), and a `fit` adapter
-# (X, n, p, utri) -> NamedTuple whose fields match the schema.
+# fields: (name, kind) with kind ∈ :scalar | :vec_p | :vec_L
+# attrs:  settings, written to each group and checked before reuse
+# fit:    (X, n, p, utri) -> NamedTuple with the fields
 # =====================================================================
 struct Method
   prefix::String
@@ -277,14 +222,14 @@ struct Method
   fit::Function
 end
 
-# ---- GLASSO adapter (shared by eBIC / AIC via `criterion`) ----
+# GLASSO on the sample correlation matrix.  λ is returned to the data scale.
 function fit_glasso(X, n, p, utri; criterion::Symbol)
   S = cor(X)
   sel = glasso_select(S, n; criterion=criterion)
   Rmat = precision_to_partialcorr(sel.Θ)
-  R = [Rmat[i, j] for (i, j) in utri]                          # L-vector (utri)
+  R = [Rmat[i, j] for (i, j) in utri]
   sd = std.(eachcol(X), corrected=false)
-  lambda = [sqrt(max(sel.Θ[i, i], 0.0)) / sd[i] for i in 1:p]  # data-scale scales
+  lambda = [sqrt(max(sel.Θ[i, i], 0.0)) / sd[i] for i in 1:p]
   return (lambda=lambda, R=R, alpha=sel.α, score=sel.score, edges=Float64(sel.edges))
 end
 
@@ -298,88 +243,66 @@ function glasso_attrs(crit::Symbol)
   return a
 end
 
-# mBayR knobs (method-level).  n_path is the number of γ-continuation stages:
-# for the quantile variant it ramps up to the single target γ; for the eBIC
-# variant it is the ramp used to fit each candidate γ on the grid.  q is the
-# upper quantile of the extreme-value calibration the quantile variant uses to
-# pick γ.  n_path and q are encoded in the method PREFIX
-# (mBayR_n<npath>_q<100q>, mBayR_eBIC_n<npath>); the other knobs are recorded in
-# the group attributes.
-const MBAYR_NPATH = 4            # quantile variant: stages to the target γ
-const MBAYR_Q = 0.95             # quantile variant: extreme-value quantile for γ
-const MBAYR_EBIC_NPATH = 4       # eBIC variant: stages per candidate γ
-const MBAYR_γ_EBIC = 0.5         # eBIC variant: Extended-BIC parameter
-const MBAYR_EBIC_ANCHOR_Q = 0.95 # eBIC variant: quantile the γ-grid is centred on
-const MBAYR_EBIC_K = 25          # eBIC variant: number of grid points
-const MBAYR_EBIC_SPAN = 8.0      # eBIC variant: grid spans anchor/span … anchor·span
+# PCSS
+const PCSS_NPATH = 4             # stages of the continuation path
+const PCSS_Q = 0.05              # level q of γ_q(m̄, d̄)
+const PCSS_MBAR = 5
+const PCSS_DBAR = 2
+const PCSS_GAMMA_NREPS = 50_000  # Monte Carlo replicates for γ_q(m̄, d̄)
+const PCSS_GAMMA_SEED = 0x6A11
+const PCSS_EBIC_NPATH = 4
+const PCSS_γ_EBIC = 0.5
+const PCSS_EBIC_ANCHOR_Q = 0.05  # the EBIC grid is centred on γ_q(m̄, d̄) at this level
+const PCSS_EBIC_K = 25           # grid size
+const PCSS_EBIC_SPAN = 8.0       # grid from anchor/span to anchor·span
 
-# Forest calibration γ_q_forest(n, p, q; m, d̄): edge budget, degree bound,
-# Monte Carlo replicates and seed.
-const MBAYR_M = 5
-const MBAYR_DBAR = 2
-const MBAYR_GAMMA_NREPS = 50_000
-const MBAYR_GAMMA_SEED = 0x6A11
-
-# γ_q_forest depends on the data only through (n, p), so it is computed once per
-# (n, p, q) and shared by all replicates, threads and both mBayR variants.  The
-# fixed seed makes it reproducible across runs.
+# γ_q(m̄, d̄) depends on the data only through (n, p).  It is computed once per
+# (n, p, q) with a fixed seed and shared by all replicates and both variants.
 const _GAMMA_Q = Dict{Tuple{Int,Int,Float64},Float64}()
 const _GAMMA_Q_LOCK = ReentrantLock()
 
 function gamma_q(n::Int, p::Int, q::Float64)
   lock(_GAMMA_Q_LOCK) do
     get!(_GAMMA_Q, (n, p, q)) do
-      mBayR.γ_q_forest(n, p, q; m=MBAYR_M, d̄=MBAYR_DBAR, nreps=MBAYR_GAMMA_NREPS,
-        rng=Xoshiro(MBAYR_GAMMA_SEED))
+      PCSS.γ_q(n, p; q=q, m̄=PCSS_MBAR, d̄=PCSS_DBAR, nreps=PCSS_GAMMA_NREPS,
+        rng=Xoshiro(PCSS_GAMMA_SEED))
     end
   end
 end
 
-const MBAYR_CALIB_ATTRS = Dict{String,Any}("calibration" => "forest", "m" => MBAYR_M,
-  "dbar" => MBAYR_DBAR, "gamma_nreps" => MBAYR_GAMMA_NREPS, "gamma_seed" => Int(MBAYR_GAMMA_SEED))
+const PCSS_CALIB_ATTRS = Dict{String,Any}("mbar" => PCSS_MBAR, "dbar" => PCSS_DBAR,
+  "gamma_nreps" => PCSS_GAMMA_NREPS, "gamma_seed" => Int(PCSS_GAMMA_SEED))
 
-# ---- mBayR adapters (module loaded at top of file) ----
-# Quantile variant: γ = γ_q_forest(n, p, q), fit directly at that γ.
-function fit_mbayr(X, n, p, utri; n_path::Int=MBAYR_NPATH, q::Float64=MBAYR_Q)
-  fit = mBayR_fit(; X=X, γ=gamma_q(n, p, q), n_path=n_path)
+function fit_pcss(X, n, p, utri; n_path::Int=PCSS_NPATH, q::Float64=PCSS_Q)
+  fit = pcss_fit(; X=X, γ=gamma_q(n, p, q), n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
 
-# eBIC variant: γ chosen by minimizing eBIC over a log-spaced grid centred on
-# γ_q_forest(n, p, MBAYR_EBIC_ANCHOR_Q).  Returns the same fields as the
-# quantile variant; `gamma` is the eBIC-selected penalty.
-function fit_mbayr_ebic(X, n, p, utri; n_path::Int=MBAYR_EBIC_NPATH)
-  grid = gamma_q(n, p, MBAYR_EBIC_ANCHOR_Q) .*
-         exp.(LinRange(-log(MBAYR_EBIC_SPAN), log(MBAYR_EBIC_SPAN), MBAYR_EBIC_K))
-  fit = mBayR_fit(; X=X, criterion=:ebic, γ_ebic=MBAYR_γ_EBIC, γ_grid=grid, n_path=n_path)
+function fit_pcss_ebic(X, n, p, utri; n_path::Int=PCSS_EBIC_NPATH)
+  grid = gamma_q(n, p, PCSS_EBIC_ANCHOR_Q) .*
+         exp.(LinRange(-log(PCSS_EBIC_SPAN), log(PCSS_EBIC_SPAN), PCSS_EBIC_K))
+  fit = pcss_fit(; X=X, criterion=:ebic, γ_ebic=PCSS_γ_EBIC, γ_grid=grid, n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
 
-const MBAYR_FIELDS = [(:lambda, :vec_p), (:R, :vec_L),
+const PCSS_FIELDS = [(:lambda, :vec_p), (:R, :vec_L),
   (:eta, :scalar), (:gamma, :scalar)]
 
 # =====================================================================
-# Nodewise regression (Meinshausen–Bühlmann, 2006)
+# Nodewise regression (Meinshausen & Bühlmann, 2006)
 #
-# For each node i, regress the standardized column X_i on all others with a
-# lasso; an edge (i,j) is a candidate iff i selects j (and/or j selects i).
-# The AND rule keeps (i,j) iff both directions select; OR keeps it iff either.
-#
-# Penalty (MB2006 finite-sample level, controlling the expected number of
-# falsely connected nodes at level α):
-#     λ_i = (σ̂_i / √n) · Φ⁻¹(1 − α / (2 p²))
-# under the (1/2n)‖·‖² + λ‖β‖₁ objective with unit-variance predictors.  Columns
-# are standardized to unit variance, so the design term (1/n)‖X_j‖² = 1.  The
-# noise scale σ̂_i is either taken as 1 (:unit) or estimated from the residual
-# RMS of an initial σ̂=1 fit and the lasso re-run once with the updated λ_i
-# (:residual, the default).
+# Lasso of each standardized column on the others, with penalty
+#     λ_i = (σ̂_i / √n) Φ⁻¹(1 − α / (2p²))
+# for the objective (1/2n)‖·‖² + λ‖β‖₁.  σ̂_i = 1 (:unit), or the residual RMS
+# of the σ̂_i = 1 fit followed by one refit (:residual).  Edges are combined by
+# the AND or OR rule, and R stores the symmetrized coefficients.
 # =====================================================================
 
 @inline soft(z, λ) = sign(z) * max(abs(z) - λ, 0.0)
 
-# standardize columns to mean 0 and (1/n)‖col‖² = 1 (population std)
+# columns with mean 0 and (1/n)‖col‖² = 1
 function standardize_cols(X)
   n, p = size(X)
   Xs = Matrix{Float64}(undef, n, p)
@@ -393,17 +316,15 @@ function standardize_cols(X)
   return Xs
 end
 
-# lasso of standardized column a on all other columns (coordinate descent).
-# Objective (1/2n)‖X_a − Σ_{k≠a} β_k X_k‖² + λ‖β‖₁, with (1/n)‖X_k‖² = 1.
-# Warm-starts from (β, r) where r = X_a − Σ_{k≠a} β_k X_k, so a re-run reuses
-# the previous solution.  Mutates β and r in place.
+# Lasso of column a on the others by coordinate descent, warm-started from
+# (β, r) with r = X_a − Σ_{k≠a} β_k X_k.  Mutates β and r.
 function nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter, tol)
   @inbounds for _ in 1:max_iter
     maxΔ = 0.0
     for j in 1:p
       j == a && continue
       xj = view(Xs, :, j)
-      ρ = dot(xj, r) / n + β[j]           # (1/n) xj·r + β_j·(1/n)‖xj‖²
+      ρ = dot(xj, r) / n + β[j]
       newβ = soft(ρ, λ)
       Δ = newβ - β[j]
       if Δ != 0.0
@@ -417,24 +338,23 @@ function nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter, tol)
   return β, r
 end
 
-# ---- nodewise-regression adapter (shared by AND / OR via `rule`) ----
 function fit_nodewise(X, n, p, utri; rule::Symbol, α::Float64=NR_ALPHA,
   sigma_mode::Symbol=NR_SIGMA_MODE, max_iter::Int=NR_CD_MAXITER, tol::Float64=NR_CD_TOL)
   Xs = standardize_cols(X)
-  z = norminvcdf(1 - α / (2 * p^2))       # Φ⁻¹(1 − α/(2p²))
-  B = zeros(p, p)                         # B[a, k] = node-a lasso coef on node k
-  penalty = zeros(p)                      # λ_i actually used per node
+  z = norminvcdf(1 - α / (2 * p^2))
+  B = zeros(p, p)                         # B[a, k]: coefficient of node k for node a
+  penalty = zeros(p)
   β = zeros(p)
   r = zeros(n)
   for a in 1:p
     fill!(β, 0.0)
-    @views r .= Xs[:, a]                  # residual for β = 0
-    λ = z / sqrt(n)                       # σ̂ = 1 initial penalty
+    @views r .= Xs[:, a]
+    λ = z / sqrt(n)
     nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter=max_iter, tol=tol)
     if sigma_mode === :residual
-      s = count(!iszero, β)               # selected predictors (β[a] stays 0)
+      s = count(!iszero, β)
       σ̂ = sqrt(sum(abs2, r) / max(n - s, 1))
-      λ = σ̂ * z / sqrt(n)                 # re-run once with the updated scale
+      λ = σ̂ * z / sqrt(n)
       nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter=max_iter, tol=tol)
     end
     penalty[a] = λ
@@ -442,7 +362,14 @@ function fit_nodewise(X, n, p, utri; rule::Symbol, α::Float64=NR_ALPHA,
       B[a, k] = β[k]
     end
   end
-  # apply the edge rule and store symmetrized coefficients on kept edges
+  Rutri, edges = nodewise_edges(B, rule, utri)
+  return (penalty=penalty, R=Rutri, edges=Float64(edges))
+end
+
+# AND / OR rule on B.  Returns the symmetrized coefficients on the kept edges
+# (L-vector) and the number of kept edges.
+function nodewise_edges(B::AbstractMatrix{Float64}, rule::Symbol, utri)
+  p = size(B, 1)
   R = zeros(p, p)
   edges = 0
   @inbounds for j in 2:p, i in 1:j-1
@@ -454,42 +381,160 @@ function fit_nodewise(X, n, p, utri; rule::Symbol, α::Float64=NR_ALPHA,
       edges += 1
     end
   end
-  Rutri = [R[i, j] for (i, j) in utri]
-  return (penalty=penalty, R=Rutri, edges=Float64(edges))
+  return [R[i, j] for (i, j) in utri], edges
 end
 
 const NR_FIELDS = [(:penalty, :vec_p), (:R, :vec_L), (:edges, :scalar)]
 nr_attrs(rule) = Dict{String,Any}("method" => "nodewise", "rule" => String(rule),
   "alpha" => NR_ALPHA, "sigma_mode" => String(NR_SIGMA_MODE), "penalty" => "FSR")
 
-# α as a two-digit percentage for the file PREFIX: 0.05 -> "05", 0.10 -> "10"
-nr_alpha_tag() = @sprintf("%02d", round(Int, 100 * NR_ALPHA))
+nr_alpha_tag() = @sprintf("%02d", round(Int, 100 * NR_ALPHA))   # 0.05 -> "05"
+
+function nr_sigma_tag()
+  NR_SIGMA_MODE === :unit && return "unit"
+  NR_SIGMA_MODE === :residual && return "res"
+  error("NR_SIGMA_MODE must be :unit or :residual, got $(repr(NR_SIGMA_MODE))")
+end
+
+# =====================================================================
+# Nodewise regression with each node's penalty chosen by EBIC
+#
+# Each node is fit along a log-spaced λ path from λmax (empty fit) down, with
+# warm starts.  Each support S is scored by the EBIC of Chen & Chen (2008),
+#     n log(RSS_S / n) + |S| log n + 2γ log C(p − 1, |S|),
+# with RSS_S from the least-squares refit on S.  The path stops once
+# |S| > ⌊3√n⌋, as in Fan & Tang (2013).  Without this limit, for n ≲ p the RSS
+# tends to 0 along the path and EBIC selects supports of size ≈ n.
+#
+# The fits use G = Xs'Xs/n:  coordinate descent updates q = Gβ, and
+#     RSS_S / n = 1 − G[S,a]' G[S,S]⁻¹ G[S,a].
+# =====================================================================
+const NR_EBIC_GAMMA = 0.5
+const NR_EBIC_NLAMBDA = 40
+const NR_EBIC_RATIO = 1e-4           # λmin / λmax when n ≥ p
+const NR_EBIC_RATIO_SMALL_N = 1e-2   # λmin / λmax when n < p
+const NR_EBIC_SIZE_MULT = 3.0        # |S| ≤ ⌊NR_EBIC_SIZE_MULT √n⌋
+
+# log C(N, k)
+function logbinom(N::Int, k::Int)
+  s = 0.0
+  @inbounds for j in 1:k
+    s += log((N - k + j) / j)
+  end
+  return s
+end
+
+# Same lasso as nodewise_lasso!, on G, warm-started from (β, q = Gβ)
+function nodewise_lasso_gram!(β, q, G, a, λ, p; max_iter, tol)
+  @inbounds for _ in 1:max_iter
+    maxΔ = 0.0
+    for j in 1:p
+      j == a && continue
+      ρ = G[j, a] - q[j] + β[j]
+      newβ = soft(ρ, λ)
+      Δ = newβ - β[j]
+      if Δ != 0.0
+        β[j] = newβ
+        @simd for k in 1:p
+          q[k] += Δ * G[k, j]
+        end
+        maxΔ = max(maxΔ, abs(Δ))
+      end
+    end
+    maxΔ < tol && break
+  end
+  return β, q
+end
+
+# RSS of the least-squares refit of node a on S (NaN if G[S,S] is singular)
+function refit_rss(G, a, S::Vector{Int}, n::Int)
+  isempty(S) && return Float64(n)
+  gS = G[S, a]
+  F = cholesky(Symmetric(G[S, S]); check=false)
+  issuccess(F) || return NaN
+  return n * max(1.0 - dot(gS, F \ gS), eps())
+end
+
+function fit_nodewise_ebic(X, n, p, utri; rule::Symbol, γ::Float64=NR_EBIC_GAMMA,
+  nλ::Int=NR_EBIC_NLAMBDA, size_mult::Float64=NR_EBIC_SIZE_MULT,
+  max_iter::Int=NR_CD_MAXITER, tol::Float64=NR_CD_TOL)
+  Xs = standardize_cols(X)
+  G = (Xs' * Xs) ./ n
+  ratio = n < p ? NR_EBIC_RATIO_SMALL_N : NR_EBIC_RATIO
+  smax = floor(Int, size_mult * sqrt(n))
+  B = zeros(p, p)
+  penalty = zeros(p)
+  β = zeros(p)
+  q = zeros(p)
+  βbest = zeros(p)
+  for a in 1:p
+    fill!(β, 0.0)
+    fill!(q, 0.0)
+    λmax = 0.0
+    @inbounds for j in 1:p
+      j != a && (λmax = max(λmax, abs(G[j, a])))
+    end
+    best = Inf
+    λbest = λmax
+    fill!(βbest, 0.0)
+    for k in 1:nλ
+      λ = λmax * ratio^((k - 1) / (nλ - 1))
+      nodewise_lasso_gram!(β, q, G, a, λ, p; max_iter=max_iter, tol=tol)
+      S = findall(!iszero, β)
+      s = length(S)
+      s > smax && break
+      rss = refit_rss(G, a, S, n)
+      isfinite(rss) || continue
+      crit = n * log(rss / n) + s * log(n) + 2γ * logbinom(p - 1, s)
+      if crit < best                      # ties: keep the larger λ
+        best = crit
+        λbest = λ
+        copyto!(βbest, β)
+      end
+    end
+    penalty[a] = λbest
+    @inbounds for k in 1:p
+      B[a, k] = βbest[k]
+    end
+  end
+  Rutri, edges = nodewise_edges(B, rule, utri)
+  return (penalty=penalty, R=Rutri, edges=Float64(edges))
+end
+
+nr_ebic_attrs(rule) = Dict{String,Any}("method" => "nodewise", "rule" => String(rule),
+  "penalty" => "eBIC", "gamma_ebic" => NR_EBIC_GAMMA, "n_lambda" => NR_EBIC_NLAMBDA,
+  "lambda_ratio" => NR_EBIC_RATIO, "lambda_ratio_small_n" => NR_EBIC_RATIO_SMALL_N,
+  "max_size_mult" => NR_EBIC_SIZE_MULT, "rss" => "refit")
 
 const METHODS = Dict{Symbol,Method}(
   :glasso_ebic => Method("GLASSO_eBIC", GLASSO_FIELDS, glasso_attrs(:ebic),
     (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:ebic)),
   :glasso_aic => Method("GLASSO_AIC", GLASSO_FIELDS, glasso_attrs(:aic),
     (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:aic)),
-  :nr_and => Method("NR_AND_a$(nr_alpha_tag())", NR_FIELDS, nr_attrs(:and),
+  :nr_and => Method("NR_AND_a$(nr_alpha_tag())_$(nr_sigma_tag())", NR_FIELDS, nr_attrs(:and),
     (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:and)),
-  :nr_or => Method("NR_OR_a$(nr_alpha_tag())", NR_FIELDS, nr_attrs(:or),
+  :nr_or => Method("NR_OR_a$(nr_alpha_tag())_$(nr_sigma_tag())", NR_FIELDS, nr_attrs(:or),
     (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:or)),
-  :mbayr => Method("mBayR_n$(MBAYR_NPATH)_q$(round(Int, 100 * MBAYR_Q))", MBAYR_FIELDS,
-    merge(Dict{String,Any}("method" => "mBayR", "criterion" => "gamma_q",
-        "n_path" => MBAYR_NPATH, "q" => MBAYR_Q), MBAYR_CALIB_ATTRS),
-    fit_mbayr),
-  :mbayr_ebic => Method("mBayR_eBIC_n$(MBAYR_EBIC_NPATH)", MBAYR_FIELDS,
-    merge(Dict{String,Any}("method" => "mBayR", "criterion" => "ebic",
-        "n_path" => MBAYR_EBIC_NPATH, "gamma_ebic" => MBAYR_γ_EBIC,
-        "anchor_q" => MBAYR_EBIC_ANCHOR_Q, "K" => MBAYR_EBIC_K, "span" => MBAYR_EBIC_SPAN),
-      MBAYR_CALIB_ATTRS),
-    fit_mbayr_ebic),
+  :nr_and_ebic => Method("NR_AND_eBIC", NR_FIELDS, nr_ebic_attrs(:and),
+    (X, n, p, utri) -> fit_nodewise_ebic(X, n, p, utri; rule=:and)),
+  :nr_or_ebic => Method("NR_OR_eBIC", NR_FIELDS, nr_ebic_attrs(:or),
+    (X, n, p, utri) -> fit_nodewise_ebic(X, n, p, utri; rule=:or)),
+  :pcss => Method(@sprintf("PCSS_q%02d_n%d", round(Int, 100 * PCSS_Q), PCSS_NPATH), PCSS_FIELDS,
+    merge(Dict{String,Any}("method" => "PCSS", "criterion" => "gamma_q",
+        "n_path" => PCSS_NPATH, "q" => PCSS_Q), PCSS_CALIB_ATTRS),
+    fit_pcss),
+  :pcss_ebic => Method("PCSS_eBIC_n$(PCSS_EBIC_NPATH)", PCSS_FIELDS,
+    merge(Dict{String,Any}("method" => "PCSS", "criterion" => "ebic",
+        "n_path" => PCSS_EBIC_NPATH, "gamma_ebic" => PCSS_γ_EBIC,
+        "anchor_q" => PCSS_EBIC_ANCHOR_Q, "K" => PCSS_EBIC_K, "span" => PCSS_EBIC_SPAN),
+      PCSS_CALIB_ATTRS),
+    fit_pcss_ebic),
 )
 
-const DEFAULT_METHODS = [:glasso_ebic, :nr_and, :nr_or, :mbayr, :mbayr_ebic]
+const DEFAULT_METHODS = [:glasso_ebic, :nr_and, :nr_or, :nr_and_ebic, :nr_or_ebic, :pcss, :pcss_ebic]
 
 # =====================================================================
-# Generic per-method storage (allocate / fill / NaN-fill from the schema)
+# Storage
 # =====================================================================
 function alloc_store(fields, p, L, M)
   store = Dict{Symbol,Array{Float64}}()
@@ -522,7 +567,6 @@ function nan_col!(store, fields, m)
   end
 end
 
-# true iff a stored group was fit with the current settings `attrs`
 function settings_match(stored, attrs::Dict{String,Any})
   for (k, v) in attrs
     haskey(stored, k) || return false
@@ -531,15 +575,13 @@ function settings_match(stored, attrs::Dict{String,Any})
   return true
 end
 
-# mean precision / recall of the estimated support over a config's replicates.
-# Failed replicates (NaN columns) are skipped.  Precision is undefined for an
-# empty prediction (tp+fp = 0), so such replicates are dropped from the precision
-# mean specifically; precision is NaN only if NO replicate predicted any edge.
+# Mean precision and recall over the replicates.  Failed replicates are skipped,
+# and replicates with no estimated edge are left out of the precision mean.
 function pr_mean(Rstore::AbstractMatrix{Float64}, utriRs::AbstractMatrix{Float64}, M::Int)
   psum = 0.0
-  pcnt = 0          # precision: replicates with a non-empty prediction
+  pcnt = 0
   rsum = 0.0
-  rcnt = 0          # recall: all scored (non-failed) replicates
+  rcnt = 0
   @inbounds for m in 1:M
     any(isnan, view(Rstore, :, m)) && continue
     tp = 0
@@ -552,7 +594,7 @@ function pr_mean(Rstore::AbstractMatrix{Float64}, utriRs::AbstractMatrix{Float64
       fp += e && !t
       fn += !e && t
     end
-    if (tp + fp) > 0                          # skip empty predictions for precision
+    if (tp + fp) > 0
       psum += tp / (tp + fp)
       pcnt += 1
     end
@@ -565,7 +607,7 @@ function pr_mean(Rstore::AbstractMatrix{Float64}, utriRs::AbstractMatrix{Float64
 end
 
 # =====================================================================
-# Console output (one header line + one line per method, per dataset group)
+# Console output
 # =====================================================================
 function print_header(p, structure, degree, signal, n, M)
   @printf("── p=%d %s │ degree=%.2f signal=%.3f n=%d │ M=%d ──\n",
@@ -578,20 +620,16 @@ function print_method_line(prefix, prec, rec; nfail=0, cached=false, stale=false
         stale ? "  (settings changed, refit)" : ""
   pstr = isnan(prec) ? "  -  " : @sprintf("%.3f", prec)
   rstr = isnan(rec) ? "  -  " : @sprintf("%.3f", rec)
-  @printf("   %-14s  precision %s   recall %s%s\n", prefix, pstr, rstr, tag)
+  @printf("   %-16s  precision %s   recall %s%s\n", prefix, pstr, rstr, tag)
 end
 
 # =====================================================================
-# Harness.  Fits the chosen methods over the selected dataset groups; the M
-# replicate fits within a group run over Threads.nthreads() threads (BLAS pinned
-# to one thread, as each fit is small single-threaded linear algebra).  HDF5 I/O
-# stays on the main thread.  Launch with `julia -t auto run_methods.jl`.
+# Harness.  The M replicates of a group are fit in parallel threads, with BLAS
+# on one thread.  HDF5 I/O stays on the main thread.
 #
-#   dims, structures : restrict to these p and ground-truth structures
-#                      (`nothing` ⇒ no restriction)
-#   overwrite        : refit every group, cached or not
-#   check_settings   : refit cached groups whose stored settings differ from
-#                      the method's current `attrs`
+#   dims, structures : banks to run (`nothing` = all)
+#   overwrite        : refit every group
+#   check_settings   : refit stored groups whose settings differ from `attrs`
 # =====================================================================
 function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_STRUCTURES,
   data_dir=DATA_DIR, truths_dir=TRUTHS_DIR, est_dir=EST_DIR,
@@ -635,15 +673,14 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
           utri = utri_pairs(p)
 
           print_header(p, s_f, degree, signal, n, M)
-          Xs = read(din[g]["Xs"])                  # n × p × M (read once, all methods)
-          utriRs = read(tin[tgroup]["utriRs"])     # L × M ground-truth partial corrs
+          Xs = read(din[g]["Xs"])                  # n × p × M
+          utriRs = read(tin[tgroup]["utriRs"])     # L × M
 
           for meth in methods
             reg = METHODS[meth]
             eout = eouts[meth]
             eg = g * "_fit"
 
-            # cached with the current settings: read back stored R, report, skip refit
             stale = false
             if haskey(eout, eg)
               if !overwrite && (!check_settings || settings_match(attributes(eout[eg]), reg.attrs))
@@ -656,7 +693,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
             end
 
             store = alloc_store(reg.fields, p, L, M)
-            failed = zeros(Bool, M)             # Vector{Bool}: safe to write from threads
+            failed = zeros(Bool, M)
             errs = Vector{Any}(undef, M)
             Threads.@threads for m in 1:M
               try
@@ -691,7 +728,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
             for (k, v) in reg.attrs
               b[k] = v
             end
-            flush(eout)                         # on disk now: a killed job keeps finished groups
+            flush(eout)                         # keep finished groups if the job is killed
           end
           flush(stdout)
         end
@@ -712,9 +749,9 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
 end
 
 # =====================================================================
-# Read-back helpers (keyed by method PREFIX, since files are per-method)
+# Read-back helpers
 # =====================================================================
-"List every stored estimation for a method PREFIX across its est files."
+"List every stored estimation for a method PREFIX."
 function read_estimation_manifest(prefix::AbstractString; est_dir=EST_DIR)
   rows = NamedTuple[]
   for f in sort(filter(s -> startswith(s, prefix * "_p") && endswith(s, ".h5"), readdir(est_dir)))
@@ -731,7 +768,7 @@ function read_estimation_manifest(prefix::AbstractString; est_dir=EST_DIR)
   return rows
 end
 
-"Load all stored arrays for one dataset group of a method PREFIX, as a Dict."
+"Load the stored arrays of one dataset group for a method PREFIX, as a Dict."
 function load_estimation(prefix::AbstractString, p::Integer, structure,
   data_group::AbstractString; est_dir=EST_DIR)
   g = endswith(data_group, "_fit") ? data_group : data_group * "_fit"
@@ -743,7 +780,6 @@ function load_estimation(prefix::AbstractString, p::Integer, structure,
   end
 end
 
-# ---- run -------------------------------------------------------------
 if abspath(PROGRAM_FILE) == @__FILE__
   run_methods()
 end
