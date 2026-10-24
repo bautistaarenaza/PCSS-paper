@@ -22,10 +22,7 @@
 using Printf, CairoMakie, LaTeXStrings
 import Random
 using Random: AbstractRNG, Xoshiro, randexp
-
-const PCSS_PATH = joinpath(@__DIR__, "..", "src", "PCSS.jl")
-@isdefined(PCSS) || include(PCSS_PATH)
-using .PCSS
+using PCSS
 
 # ---- configuration ---------------------------------------------------
 const OUT_DIR = "figs/"

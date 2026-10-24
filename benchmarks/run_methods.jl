@@ -45,11 +45,7 @@ const EST_DIR = "estimations/"
 const RUN_STRUCTURES = ["torus", "er", "pa"]
 const RUN_DIMS = [256]
 
-# Included at top level so that the PCSS binding exists before the adapters are
-# compiled (avoids a world-age warning under Julia ≥ 1.12).
-const PCSS_PATH = joinpath(@__DIR__, "..", "src", "PCSS.jl")
-@isdefined(PCSS) || include(PCSS_PATH)
-using .PCSS
+using PCSS
 
 # GLASSO
 const GLASSO_γ_EBIC = 0.5
@@ -261,7 +257,7 @@ const PCSS_EBIC_SPAN = 8.0       # grid from anchor/span to anchor·span
 const _GAMMA_Q = Dict{Tuple{Int,Int,Float64},Float64}()
 const _GAMMA_Q_LOCK = ReentrantLock()
 
-function gamma_q(n::Int, p::Int, q::Float64)
+function cached_gamma_q(n::Int, p::Int, q::Float64)
   lock(_GAMMA_Q_LOCK) do
     get!(_GAMMA_Q, (n, p, q)) do
       PCSS.γ_q(n, p; q=q, m̄=PCSS_MBAR, d̄=PCSS_DBAR, nreps=PCSS_GAMMA_NREPS,
@@ -274,13 +270,13 @@ const PCSS_CALIB_ATTRS = Dict{String,Any}("mbar" => PCSS_MBAR, "dbar" => PCSS_DB
   "gamma_nreps" => PCSS_GAMMA_NREPS, "gamma_seed" => Int(PCSS_GAMMA_SEED))
 
 function fit_pcss(X, n, p, utri; n_path::Int=PCSS_NPATH, q::Float64=PCSS_Q)
-  fit = pcss_fit(; X=X, γ=gamma_q(n, p, q), n_path=n_path)
+  fit = pcss_fit(; X=X, γ=cached_gamma_q(n, p, q), n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
 
 function fit_pcss_ebic(X, n, p, utri; n_path::Int=PCSS_EBIC_NPATH)
-  grid = gamma_q(n, p, PCSS_EBIC_ANCHOR_Q) .*
+  grid = cached_gamma_q(n, p, PCSS_EBIC_ANCHOR_Q) .*
          exp.(LinRange(-log(PCSS_EBIC_SPAN), log(PCSS_EBIC_SPAN), PCSS_EBIC_K))
   fit = pcss_fit(; X=X, criterion=:ebic, γ_ebic=PCSS_γ_EBIC, γ_grid=grid, n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]

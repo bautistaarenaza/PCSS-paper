@@ -1,4 +1,4 @@
-# Figure of the mBayR penalty pen(r, η) and of its derivative, against the
+# Figure of the PCSS penalty pen(r, η) and of its derivative, against the
 # ℓ1 penalty (η = 0), for two values of γ.  Writes figs/penalty.pdf.
 #
 #   top row:    pen(r, η) − pen(0, η)
