@@ -27,8 +27,8 @@
 using HDF5, Printf, Statistics, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------
-const TRUTHS_DIR = "truths/"
-const EST_DIR = "estimations/"
+const TRUTHS_DIR = "benchmarks/truths/"
+const EST_DIR = "benchmarks/estimations/"
 const OUT_DIR = "figs/"
 const OUT_STEM = "pr_main"         # figs/pr_main_d<degree>.pdf
 

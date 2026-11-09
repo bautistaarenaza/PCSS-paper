@@ -20,8 +20,8 @@
 using HDF5, Printf, Statistics, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------
-const TRUTHS_DIR = "truths/"
-const OUT_DIR = "figs/"
+const TRUTHS_DIR = "benchmarks/truths/"
+const OUT_DIR = "benchmarks/figs/"
 const OUT_STEM = "truths"          # figs/truths_d<degree>.pdf
 
 const P = 256

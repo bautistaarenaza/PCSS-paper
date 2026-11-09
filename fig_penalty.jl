@@ -57,5 +57,5 @@ end
 rowgap!(fig.layout, 6)
 colgap!(fig.layout, 12)
 
-mkpath("../figs")
-save("../figs/penalty.pdf", fig; pt_per_unit = 1)
+mkpath("figs")
+save("figs/penalty.pdf", fig; pt_per_unit = 1)
