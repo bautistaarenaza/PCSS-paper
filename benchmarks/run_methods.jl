@@ -30,6 +30,9 @@
 #   include("run_methods.jl"); run_methods(dims=nothing, structures=nothing)  # every bank
 # =====================================================================
 
+import Pkg
+Pkg.activate(@__DIR__)
+
 using HDF5, Printf, LinearAlgebra, Dates
 using LinearAlgebra.LAPACK: syevr!
 using Statistics: cor, std, mean
@@ -527,7 +530,7 @@ const METHODS = Dict{Symbol,Method}(
     fit_pcss_ebic),
 )
 
-const DEFAULT_METHODS = [:glasso_ebic, :nr_and, :nr_or, :nr_and_ebic, :nr_or_ebic, :pcss, :pcss_ebic]
+const DEFAULT_METHODS = [:glasso_ebic, :nr_or, :nr_or_ebic, :pcss, :pcss_ebic]
 
 # =====================================================================
 # Storage

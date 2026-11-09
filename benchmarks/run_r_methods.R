@@ -9,11 +9,15 @@
 #
 # Estimators (METHODS):
 #   SCAD_EBIC_lla, MCP_EBIC_lla   GGMncv, with the local linear approximation
-#                                 (USE_LLA).  Skipped for n < p.
+#                                 (USE_LLA).  Every n by default
+#                                 (GGM_MIN_N_RATIO).
 #   PCGLASSO_EBIC                 pcglassoFast, warm-started along the grid.
 #   SPACE_EBIC                    space::space.joint with weight = NULL.
 # The λ sweeps of GGMncv and pcglassoFast go from the sparse end and stop after
-# PATIENCE consecutive values that do not improve the EBIC.
+# PATIENCE consecutive values that do not improve the EBIC.  A GGMncv sweep
+# also stops, keeping the best fit so far, when it has used GGM_SWEEP_BUDGET_S
+# seconds or when GGMncv raises an error at some λ.  The field "stop" records
+# why each sweep ended (1 patience, 2 end of the grid, 3 time budget, 4 error).
 #
 # R stores the partial correlations (L × M, upper triangle in the order of
 # run_methods.jl), with failed fits as NaN columns.  After each fit the mean
@@ -25,10 +29,16 @@
 #
 # BLAS is pinned to one thread by re-executing the script.
 #
+# By default only p = 256 and the mean degrees ⟨d⟩ ∈ {2, 17.5} are fit, for
+# every structure (DEFAULT_DIMS, DEFAULT_DEGREES).  The mean degrees can be
+# changed with the environment variable RUN_DEGREES (e.g. "2,17.5" or "all").
+#
 # Usage:
-#   Rscript run_r_methods.R                # all data banks
-#   Rscript run_r_methods.R 256            # only p = 256
+#   Rscript run_r_methods.R                # p = 256, every structure
+#   Rscript run_r_methods.R 64             # only p = 64
 #   Rscript run_r_methods.R 256 torus      # only p = 256, torus
+#   Rscript run_r_methods.R all            # every p
+#   RUN_DEGREES=all Rscript run_r_methods.R   # every mean degree
 # =====================================================================
 
 # ---- pin BLAS to 1 thread (before any BLAS-linked package loads) -----
@@ -59,14 +69,23 @@ DATA_DIR   <- "data/"
 TRUTHS_DIR <- "truths/"
 EST_DIR    <- "estimations/"
 
-MIN_N_RATIO <- 1.0    # skip configurations with n < MIN_N_RATIO·p
-MC_CORES    <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "12"))  # replicates in parallel
+DEFAULT_DIMS    <- 256L           # NULL = every p
+DEFAULT_DEGREES <- {              # NULL = every mean degree
+  d <- Sys.getenv("RUN_DEGREES", "2,17.5")
+  if (d == "all") NULL else as.numeric(strsplit(d, ",")[[1]])
+}
+DEGREE_TOL  <- 1e-6   # stored ⟨d⟩ matched to DEFAULT_DEGREES within this
+MC_CORES   <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "12"))  # replicates in parallel
 OVERWRITE   <- FALSE  # refit existing groups
 VERBOSE     <- FALSE  # print the error of each failed fit
 GAMMA_EBIC  <- 0.5
 
 # --- GGMncv (SCAD, MCP) ---
-USE_LLA          <- TRUE    # FALSE: one-step estimator from INITIAL
+# 0 = every n, 1 = only n ≥ p (environment variable GGM_MIN_N_RATIO)
+GGM_MIN_N_RATIO  <- as.numeric(Sys.getenv("GGM_MIN_N_RATIO", "0"))
+# seconds per replicate, checked after each λ (environment variable GGM_SWEEP_BUDGET_S)
+GGM_SWEEP_BUDGET_S <- as.numeric(Sys.getenv("GGM_SWEEP_BUDGET_S", "900"))
+USE_LLA         <- TRUE    # FALSE: one-step estimator from INITIAL
 INITIAL          <- "ledoit_wolf"  # "ledoit_wolf" | "glasso" | "diagonal" (one-step only)
 N_LAMBDA         <- 50L
 LAMBDA_MIN_RATIO <- 0.01
@@ -155,11 +174,13 @@ print_pr <- function(pref, prec, rec, tag)
 # Method registry
 # =====================================================================
 make_ggmncv_method <- function(prefix, penalty, ic) {
-  list(prefix = prefix, tagged = TRUE, min_n_ratio = MIN_N_RATIO,
-    scalar_fields = c("lambda_sel", "gamma", "edges"),
+  list(prefix = prefix, tagged = TRUE, min_n_ratio = GGM_MIN_N_RATIO,
+    scalar_fields = c("lambda_sel", "gamma", "edges", "stop", "n_lambda_fit"),
     attrs = list(method = "ggmncv", penalty = penalty, ic = ic,
                  ebic_gamma = GAMMA_EBIC, initial = INITIAL, lla = USE_LLA,
-                 maxit = GGMNCV_MAXIT, thr = GGMNCV_THR, patience = GGM_PATIENCE),
+                 maxit = GGMNCV_MAXIT, thr = GGMNCV_THR, patience = GGM_PATIENCE,
+                 sweep_budget_s = GGM_SWEEP_BUDGET_S,
+                 stop_codes = "1 patience, 2 end of grid, 3 time budget, 4 GGMncv error"),
     fit = function(Xm, n, p, ut) {
       Rc  <- cor(Xm)
       # With LLA, GGMncv ignores `initial`, but without one it computes
@@ -170,26 +191,38 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
       lmax <- max(abs(Rc - diag(p)))
       lams <- exp(seq(log(lmax), log(LAMBDA_MIN_RATIO * lmax), length.out = N_LAMBDA))
       best <- NULL; best_ic <- Inf; best_lam <- NaN; worse <- 0L
+      stop_code <- 2L; nfit <- 0L; t0 <- Sys.time()
       for (lam in lams) {
-        f <- GGMncv::ggmncv(R = Rc, n = n, penalty = penalty, ic = ic, gamma = NULL,
-                            ebic_gamma = GAMMA_EBIC, initial = init, lambda = lam,
-                            LLA = USE_LLA, maxit = GGMNCV_MAXIT, thr = GGMNCV_THR,
-                            select = "lambda", store = FALSE, progress = FALSE)
+        # At small λ and n < p, GGMncv can fail inside its LLA loop.  Smaller λ
+        # are harder still, so the sweep ends there and keeps the best fit.
+        f <- tryCatch(
+          GGMncv::ggmncv(R = Rc, n = n, penalty = penalty, ic = ic, gamma = NULL,
+                         ebic_gamma = GAMMA_EBIC, initial = init, lambda = lam,
+                         LLA = USE_LLA, maxit = GGMNCV_MAXIT, thr = GGMNCV_THR,
+                         select = "lambda", store = FALSE, progress = FALSE),
+          error = function(e) NULL)
+        if (is.null(f)) { stop_code <- 4L; break }
+        nfit <- nfit + 1L
         e   <- sum(f$adj[upper.tri(f$adj)] != 0)
         icv <- f$fit$ic
         if (is.finite(icv) && icv < best_ic) {
           best <- f; best_ic <- icv; best_lam <- lam; worse <- 0L
         } else if (e > 0) {                # empty fits do not count
           worse <- worse + 1L
-          if (worse >= GGM_PATIENCE) break
+          if (worse >= GGM_PATIENCE) { stop_code <- 1L; break }
+        }
+        if (as.numeric(difftime(Sys.time(), t0, units = "secs")) > GGM_SWEEP_BUDGET_S) {
+          stop_code <- 3L; break
         }
       }
       if (is.null(best)) return(list(R = rep(NaN, nrow(ut)), edges = NaN,
-                                     lambda_sel = NaN, gamma = NaN))
+                                     lambda_sel = NaN, gamma = NaN,
+                                     stop = stop_code, n_lambda_fit = nfit))
       P  <- if (!is.null(best$P)) best$P else theta_to_pcor(best$Theta)
       Rv <- P[ut]
       list(R = Rv, edges = sum(Rv != 0), lambda_sel = best_lam,
-           gamma = if (!is.null(best$fit$gamma)) att_num(best$fit$gamma) else NaN)
+           gamma = if (!is.null(best$fit$gamma)) att_num(best$fit$gamma) else NaN,
+           stop = stop_code, n_lambda_fit = nfit)
     })
 }
 
@@ -279,7 +312,7 @@ METHODS <- Filter(Negate(is.null), list(
 # =====================================================================
 # main
 # =====================================================================
-run_r_methods <- function(dims = NULL, structure = NULL,
+run_r_methods <- function(dims = DEFAULT_DIMS, structure = NULL, degrees = DEFAULT_DEGREES,
                           data_dir = DATA_DIR, truths_dir = TRUTHS_DIR, est_dir = EST_DIR,
                           methods = METHODS, overwrite = OVERWRITE) {
   dir.create(est_dir, showWarnings = FALSE, recursive = TRUE)
@@ -289,8 +322,8 @@ run_r_methods <- function(dims = NULL, structure = NULL,
   group_min_ratio <- min(vapply(methods, function(m) m$min_n_ratio, numeric(1)))
 
   files <- list.files(data_dir, pattern = "^p_\\d+_.*\\.h5$")
-  if (!is.null(dims))      files <- files[vapply(files, file_dim, 0L) == dims]
-  if (!is.null(structure)) files <- files[vapply(files, file_structure, "") == structure]
+  if (!is.null(dims))      files <- files[vapply(files, file_dim, 0L) %in% dims]
+  if (!is.null(structure)) files <- files[vapply(files, file_structure, "") %in% structure]
   files <- sort(files)
   if (length(files) == 0L) { cat("no matching data banks in", data_dir, "\n"); return(invisible()) }
 
@@ -321,6 +354,7 @@ run_r_methods <- function(dims = NULL, structure = NULL,
         degree <- att_num(ga$degree); signal <- att_num(ga$signal)
         m_edges <- att_int(ga$m_edges); struct <- att_str(ga$structure)
         tgroup <- att_str(ga$truth_group)
+        if (!is.null(degrees) && !any(abs(degree - degrees) < DEGREE_TOL)) next
 
         cat(sprintf("── p=%d %s │ degree=%.2f signal=%.3f n=%d │ M=%d ──\n",
                     p, s_f, degree, signal, n, M))
@@ -406,6 +440,11 @@ run_r_methods <- function(dims = NULL, structure = NULL,
           dt <- as.numeric(difftime(Sys.time(), t0, units = "secs"))
           pr <- pr_mean(Rstore, utriRs, M)
           tag_i <- if (nfail > 0) sprintf("(%.1fs, nfail=%d)", dt, nfail) else sprintf("(%.1fs)", dt)
+          if ("stop" %in% meth$scalar_fields) {     # why the sweeps ended, e.g. "stop 1:15 3:1"
+            sc <- table(scal$stop[is.finite(scal$stop)])
+            if (length(sc) > 0)
+              tag_i <- paste(tag_i, "stop", paste(names(sc), sc, sep = ":", collapse = " "))
+          }
           print_pr(pref, pr[1], pr[2], tag_i)
         }
         flush.console()
@@ -426,7 +465,7 @@ run_r_methods <- function(dims = NULL, structure = NULL,
 # ---- CLI -------------------------------------------------------------
 if (sys.nframe() == 0L) {
   args <- commandArgs(trailingOnly = TRUE)
-  dims_arg   <- if (length(args) >= 1) as.integer(args[1]) else NULL
-  struct_arg <- if (length(args) >= 2) args[2] else NULL
+  dims_arg   <- if (length(args) < 1) DEFAULT_DIMS else if (args[1] == "all") NULL else as.integer(args[1])
+  struct_arg <- if (length(args) >= 2 && args[2] != "all") args[2] else NULL
   run_r_methods(dims = dims_arg, structure = struct_arg)
 }

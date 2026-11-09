@@ -13,9 +13,10 @@
 # PCSS edges are the pairs with |r_ij| > r_c(η̂), with
 #     r_c(η) = (1/γ)[log γ̃ + log((1 − η)/η)],   γ̃ = γ/(1 − e^{−γ}),
 # at the stored η̂ and γ of each estimate.  Other edges are the nonzero r_ij.
-# Points are means over the ground truths and bands ± one standard error.
-# Precision leaves out the estimates with no edge, and both leave out failed
-# fits.
+# With BAND = :quartiles (default), points are medians over the ground truths
+# and bands go from the 0.25- to the 0.75-quantile.  With BAND = :se, points are
+# means and bands ± one standard error of the mean.  Precision leaves out the
+# estimates with no edge, and both leave out failed fits.
 #
 # Usage:
 #   julia fig_pr_main.jl                    # every anchor in CONFIGS
@@ -41,30 +42,31 @@ const METHODS = [
   "PCSS_q05_n4" => L"PCSS ($\gamma_q$)",
   "PCSS_eBIC_n4" => "PCSS (EBIC)",
   "NR_OR_a05_unit" => "NR (MB)",
-  "NR_OR_eBIC" => "NR (EBIC)",
+  "MCP_EBIC_lla" => "MCP",
 ]
 # same colours and markers as in fig_overview.jl
-const COLORS = Makie.wong_colors()[[1, 5, 2, 6]]
-const MARKERS = [:circle, :diamond, :rect, :star4]
+const COLORS = Makie.wong_colors()[[1, 5, 2, 3]]
+const MARKERS = [:circle, :diamond, :rect, :utriangle]
 
 # signal_rank = k of r* = (k/5) r_max, n_anchor = n of the r* row, and
 # n_min, n_max bound the n row
 const ANCHORS = Dict(
-  :d2 => (degree=2.0, signal_rank=4, n_anchor=512, n_min=32, n_max=4096),
-  :d17p5 => (degree=17.5, signal_rank=5, n_anchor=2048, n_min=32, n_max=4096),
+  :d2 => (degree=2.0, signal_rank=3, n_anchor=1024, n_min=32, n_max=4096),
+  :d17p5 => (degree=17.5, signal_rank=4, n_anchor=2048, n_min=32, n_max=4096),
 )
 const CONFIGS = [:d2, :d17p5]      # figures drawn when no anchor is named
 const SHOW_ANCHOR = true           # dotted vertical line at the anchor value
 const PCSS_RC_RULE = true          # PCSS edges: |r_ij| > r_c(η̂) (false: r_ij ≠ 0)
+const BAND = :quartiles            # :quartiles (median, 0.25–0.75) | :se (mean ± SE)
 
 const XLABEL_N = L"n/p"
 const XLABEL_R = L"r^*"
 # :stretched plots precision on the scale −log10(1 − precision), with values
 # above PREC_TOP drawn at PREC_TOP.  :linear is the ordinary axis.
 const PREC_MODE = :stretched       # :stretched | :linear
-const PREC_FLOOR = 0.4
+const PREC_FLOOR = 0.1
 const PREC_TOP = 0.999             # :stretched only
-const PREC_TICKS_STRETCHED = [0.5, 0.9, 0.99, 0.999]
+const PREC_TICKS_STRETCHED = [0.4, 0.9, 0.99, 0.999]
 const PREC_TICKS_LINEAR = [0.5, 0.75, 1.0]
 const PANEL_RATIO = (3, 2)         # heights of the recall and precision panels
 
@@ -72,7 +74,7 @@ const PANEL_RATIO = (3, 2)         # heights of the recall and precision panels
 const FIG_SIZE = (504, 400)        # in pt (7 in wide)
 const FONTSIZE = 10
 const LINE_ALPHA = 0.45            # opacity of the lines joining the points
-const BAND_ALPHA = 0.15            # opacity of the ± SE bands
+const BAND_ALPHA = 0.10            # opacity of the bands
 const FRAME_W = 0.6                # axis frame line width (pt)
 const TICK_W = 0.6                 # tick line width (pt)
 const TICK_LEN = 2.5               # tick length (pt)
@@ -133,14 +135,27 @@ function pr_replicates(Rstore::AbstractMatrix{<:Real}, utriRs::AbstractMatrix{<:
   return precs, recs
 end
 
-mean_se(v) = isempty(v) ? (NaN, NaN) :
-             (mean(v), length(v) > 1 ? std(v) / sqrt(length(v)) : 0.0)
+# (centre, lower, upper) of the band: median and quartiles, or mean ± SE
+function summarize(v)
+  isempty(v) && return (NaN, NaN, NaN)
+  if BAND === :quartiles
+    q1, q2, q3 = quantile(v, [0.25, 0.5, 0.75])
+    return (q2, q1, q3)
+  elseif BAND === :se
+    m = mean(v)
+    se = length(v) > 1 ? std(v) / sqrt(length(v)) : 0.0
+    return (m, m - se, m + se)
+  else
+    error("BAND must be :quartiles or :se, got $(repr(BAND))")
+  end
+end
 
 nearest(vals, target) = vals[argmin(abs.(vals .- target))]
 
 # --- loading -----------------------------------------------------------
-# rows (signal, n, prec, prec_se, rec, rec_se) of one estimator and model at the
-# mean degree nearest `degree`, or nothing without an estimation file
+# rows (signal, n, prec, prec_lo, prec_hi, rec, rec_lo, rec_hi) of one estimator
+# and model at the mean degree nearest `degree`, or nothing without an
+# estimation file
 function load_method(prefix, p, s; degree, est_dir=EST_DIR, truths_dir=TRUTHS_DIR)
   efile = joinpath(est_dir, "$(prefix)_p$(p)_$(s).h5")
   tfile = joinpath(truths_dir, "p_$(p)_$(s).h5")
@@ -173,10 +188,10 @@ function load_method(prefix, p, s; degree, est_dir=EST_DIR, truths_dir=TRUTHS_DI
           R = apply_rc_rule(R, vec(read(fid[gr.g]["eta"])), vec(read(fid[gr.g]["gamma"])))
         end
         precs, recs = pr_replicates(R, utriRs, att_int(a, "M"))
-        pm, ps = mean_se(precs)
-        rm, rs = mean_se(recs)
+        pc, pl, ph = summarize(precs)
+        rc, rl, rh = summarize(recs)
         push!(rows, (signal=att_f64(a, "signal"), n=att_int(a, "n"),
-          prec=pm, prec_se=ps, rec=rm, rec_se=rs))
+          prec=pc, prec_lo=pl, prec_hi=ph, rec=rc, rec_lo=rl, rec_hi=rh))
       end
     end
   end
@@ -204,7 +219,8 @@ plot_prec(v) = (PREC_MODE === :stretched && isfinite(v)) ? min(v, PREC_TOP) : v
 
 function prec_axis_attrs()
   if PREC_MODE === :stretched
-    lo = 1 - (1 - PREC_FLOOR) * 1.15
+    # lo = 1 - (1 - PREC_FLOOR) * 1.15
+    lo = PREC_FLOOR
     hi = 1 - (1 - PREC_TOP) / 1.6
     return (yscale=STRETCH, yticks=(PREC_TICKS_STRETCHED, string.(PREC_TICKS_STRETCHED)),
       ylims=(lo, hi))
@@ -218,17 +234,48 @@ end
 
 pow2_ticks(xs) = (xs, [latexstring("2^{$(round(Int, log2(x)))}") for x in xs])
 
+# index ranges of the runs of consecutive true entries of `ok`
+function true_runs(ok::AbstractVector{Bool})
+  runs = UnitRange{Int}[]
+  i = 1
+  while i ≤ length(ok)
+    if ok[i]
+      j = i
+      while j < length(ok) && ok[j+1]
+        j += 1
+      end
+      push!(runs, i:j)
+      i = j + 1
+    else
+      i += 1
+    end
+  end
+  return runs
+end
+
+# band from lo to hi, interrupted wherever lo or hi is missing.  A run of a
+# single point, which a band cannot show, is drawn as a vertical bar.
+function gapped_band!(ax, x, lo, hi, color)
+  ok = isfinite.(lo) .& isfinite.(hi)
+  for run in true_runs(ok)
+    if length(run) ≥ 2
+      band!(ax, x[run], lo[run], hi[run]; color=(color, BAND_ALPHA))
+    else
+      i = first(run)
+      lo[i] < hi[i] && linesegments!(ax, [x[i], x[i]], [lo[i], hi[i]];
+        color=(color, 2 * BAND_ALPHA), linewidth=3)
+    end
+  end
+  return nothing
+end
+
 function draw_method!(axr, axp, x, d, color, marker, label)
   rec = [r.rec for r in d]
-  rse = [r.rec_se for r in d]
   prec = [r.prec for r in d]
-  pse = [r.prec_se for r in d]
-  band!(axr, x, rec .- rse, rec .+ rse; color=(color, BAND_ALPHA))
+  gapped_band!(axr, x, [r.rec_lo for r in d], [r.rec_hi for r in d], color)
   lines!(axr, x, rec; color=(color, LINE_ALPHA), linewidth=1.2)
   scatter!(axr, x, rec; color=color, marker=marker, markersize=5)
-  ok = isfinite.(prec)
-  any(ok) && band!(axp, x[ok], plot_prec.(prec .- pse)[ok], plot_prec.(prec .+ pse)[ok];
-    color=(color, BAND_ALPHA))
+  gapped_band!(axp, x, plot_prec.([r.prec_lo for r in d]), plot_prec.([r.prec_hi for r in d]), color)
   lines!(axp, x, plot_prec.(prec); color=(color, LINE_ALPHA), linewidth=1.0)
   scatter!(axp, x, plot_prec.(prec); color=color, marker=marker, markersize=4)
   low = filter(v -> isfinite(v) && v < PREC_FLOOR, prec)

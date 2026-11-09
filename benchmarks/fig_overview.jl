@@ -5,9 +5,11 @@
 # PCSS edges are the pairs with |r_ij| > r_c(η̂), with
 #     r_c(η) = (1/γ)[log γ̃ + log((1 − η)/η)],   γ̃ = γ/(1 − e^{−γ}),
 # at the stored η̂ and γ of each estimate.  Other edges are the nonzero r_ij.
-# Points are means over the ground truths.  Precision leaves out the estimates
-# with no edge, and both leave out failed fits.  SHOW_BANDS adds ± one
-# standard error.
+# With BAND = :quartiles (default), points are medians over the ground truths,
+# and SHOW_BANDS adds bands from the 0.25- to the 0.75-quantile.  With
+# BAND = :se, points are means, and SHOW_BANDS adds ± one standard error of the
+# mean.  Precision leaves out the estimates with no edge, and both leave out
+# failed fits.
 #
 # Usage:
 #   julia fig_overview.jl
@@ -23,10 +25,10 @@ const OUT_DIR = "figs/"
 const OUT_STEM = "overview"        # figs/overview_<structure>_d<degree>_r<r*>.pdf
 
 const P = 256
-const STRUCTURE = "er"
+const STRUCTURE = "torus"
 const DEGREE = 17.5                # mean degree ⟨d⟩ (nearest stored value is used)
-const SIGNAL = 0.1068              # magnitude r* (nearest stored value is used)
-const N_RANGE = (256, 4096)        # smallest and largest n shown
+const SIGNAL = 0.106791              # magnitude r* (nearest stored value is used)
+const N_RANGE = 2 .^ (5, 12)        # smallest and largest n shown
 
 # estimation file PREFIX => legend label
 const METHODS = [
@@ -45,14 +47,15 @@ const MARKERS = [:circle, :diamond, :rect, :star4, :hexagon, :ltriangle, :utrian
 const LEGEND_BANKS = 3             # rows of the legend (9 entries -> 3 columns)
 
 const PREC_LIMS = (0.70, 1.01)     # y-range of the precision panel
-const SHOW_BANDS = false           # ± one standard error
+const BAND = :quartiles            # :quartiles (median, 0.25–0.75) | :se (mean ± SE)
+const SHOW_BANDS = false           # draw the bands of BAND
 const PCSS_RC_RULE = true          # PCSS edges: |r_ij| > r_c(η̂) (false: r_ij ≠ 0)
 
 # styling (as in fig_pr_main.jl)
 const FIG_SIZE = (504, 220)        # in pt (7 in wide)
 const FONTSIZE = 10
 const LINE_ALPHA = 0.45            # opacity of the lines joining the points
-const BAND_ALPHA = 0.12            # opacity of the ± SE bands
+const BAND_ALPHA = 0.12            # opacity of the bands
 const FRAME_W = 0.6                # axis frame line width (pt)
 const TICK_W = 0.6                 # tick line width (pt)
 const TICK_LEN = 2.5               # tick length (pt)
@@ -115,12 +118,24 @@ function apply_rc_rule(R::AbstractMatrix{<:Real}, η::AbstractVector, γ::Abstra
   return Rt
 end
 
-mean_se(v) = isempty(v) ? (NaN, NaN) :
-             (mean(v), length(v) > 1 ? std(v) / sqrt(length(v)) : 0.0)
+# (centre, lower, upper) of the band: median and quartiles, or mean ± SE
+function summarize(v)
+  isempty(v) && return (NaN, NaN, NaN)
+  if BAND === :quartiles
+    q1, q2, q3 = quantile(v, [0.25, 0.5, 0.75])
+    return (q2, q1, q3)
+  elseif BAND === :se
+    m = mean(v)
+    se = length(v) > 1 ? std(v) / sqrt(length(v)) : 0.0
+    return (m, m - se, m + se)
+  else
+    error("BAND must be :quartiles or :se, got $(repr(BAND))")
+  end
+end
 
 # --- loading -----------------------------------------------------------
-# rows (n, prec, prec_se, rec, rec_se) of one estimator at the stored mean
-# degree and r* nearest the targets, sorted by n
+# rows (n, prec, prec_lo, prec_hi, rec, rec_lo, rec_hi) of one estimator at the
+# stored mean degree and r* nearest the targets, sorted by n
 function load_curve(prefix, p, s; degree, signal, n_range, est_dir=EST_DIR, truths_dir=TRUTHS_DIR)
   efile = joinpath(est_dir, "$(prefix)_p$(p)_$(s).h5")
   tfile = joinpath(truths_dir, "p_$(p)_$(s).h5")
@@ -152,9 +167,9 @@ function load_curve(prefix, p, s; degree, signal, n_range, est_dir=EST_DIR, trut
           R = apply_rc_rule(R, vec(read(fid[gr.g]["eta"])), vec(read(fid[gr.g]["gamma"])))
         end
         precs, recs = pr_replicates(R, utriRs, att_int(gr.a, "M"))
-        pm, ps = mean_se(precs)
-        rm, rs = mean_se(recs)
-        push!(rows, (n=n, prec=pm, prec_se=ps, rec=rm, rec_se=rs))
+        pc, pl, ph = summarize(precs)
+        rc, rl, rh = summarize(recs)
+        push!(rows, (n=n, prec=pc, prec_lo=pl, prec_hi=ph, rec=rc, rec_lo=rl, rec_hi=rh))
       end
     end
   end
@@ -167,10 +182,10 @@ ratio_label(x) = latexstring("2^{$(round(Int, log2(x)))}")
 ratio_ticks(xs) = (xs, ratio_label.(xs))
 
 # NaN values leave gaps
-function draw_curve!(ax, x, y, se, color, marker)
+function draw_curve!(ax, x, y, lo, hi, color, marker)
   if SHOW_BANDS
     ok = isfinite.(y)
-    any(ok) && band!(ax, x[ok], (y.-se)[ok], (y.+se)[ok]; color=(color, BAND_ALPHA))
+    any(ok) && band!(ax, x[ok], lo[ok], hi[ok]; color=(color, BAND_ALPHA))
   end
   lines!(ax, x, y; color=(color, LINE_ALPHA), linewidth=1.2)
   scatter!(ax, x, y; color=color, marker=marker, markersize=5)
@@ -218,8 +233,10 @@ function fig_overview(; structure=STRUCTURE, degree=DEGREE, signal=SIGNAL, n_ran
     rows = curves[pref]
     isempty(rows) && continue
     x = Float64[r.n / P for r in rows]
-    draw_curve!(axp, x, [r.prec for r in rows], [r.prec_se for r in rows], COLORS[k], MARKERS[k])
-    draw_curve!(axr, x, [r.rec for r in rows], [r.rec_se for r in rows], COLORS[k], MARKERS[k])
+    draw_curve!(axp, x, [r.prec for r in rows], [r.prec_lo for r in rows],
+      [r.prec_hi for r in rows], COLORS[k], MARKERS[k])
+    draw_curve!(axr, x, [r.rec for r in rows], [r.rec_lo for r in rows],
+      [r.rec_hi for r in rows], COLORS[k], MARKERS[k])
     low = filter(v -> isfinite(v) && v < PREC_LIMS[1], [r.prec for r in rows])
     isempty(low) || @warn "precision below the panel range, clipped" pref minimum(low)
   end

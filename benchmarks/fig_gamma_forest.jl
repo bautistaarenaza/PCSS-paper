@@ -19,6 +19,9 @@
 #   include("fig_gamma_forest.jl"); fig_gamma_forest(64, 256; q=0.05)
 # =====================================================================
 
+import Pkg
+Pkg.activate(@__DIR__)
+
 using Printf, CairoMakie, LaTeXStrings
 import Random
 using Random: AbstractRNG, Xoshiro, randexp
