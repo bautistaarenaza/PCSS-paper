@@ -24,6 +24,9 @@
 #   include("fig_pr_main.jl"); fig_pr_main(config=:d2)
 # =====================================================================
 
+import Pkg
+Pkg.activate(@__DIR__)
+
 using HDF5, Printf, Statistics, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------

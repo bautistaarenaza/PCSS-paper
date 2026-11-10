@@ -9,36 +9,38 @@
 #
 # Estimators (METHODS):
 #   SCAD_EBIC_lla, MCP_EBIC_lla   GGMncv, with the local linear approximation
-#                                 (USE_LLA).  Every n by default
-#                                 (GGM_MIN_N_RATIO).
+#                                 (USE_LLA).  Every n (GGM_MIN_N_RATIO).
 #   PCGLASSO_EBIC                 pcglassoFast, warm-started along the grid.
+#                                 Only n ≥ p (PCGLASSO_MIN_N_RATIO).
 #   SPACE_EBIC                    space::space.joint with weight = NULL.
 # The λ sweeps of GGMncv and pcglassoFast go from the sparse end and stop after
 # PATIENCE consecutive values that do not improve the EBIC.  A GGMncv sweep
-# also stops, keeping the best fit so far, when it has used GGM_SWEEP_BUDGET_S
-# seconds or when GGMncv raises an error at some λ.  The field "stop" records
-# why each sweep ended (1 patience, 2 end of the grid, 3 time budget, 4 error).
+# also stops, keeping the best fit so far, when GGMncv raises an error at some
+# λ.  The field "stop" records why each sweep ended (1 patience, 2 end of the
+# grid, 3 error).
 #
 # R stores the partial correlations (L × M, upper triangle in the order of
 # run_methods.jl), with failed fits as NaN columns.  After each fit the mean
 # precision and recall are printed, as in run_methods.jl.
 #
-# Requirements:
-#   install.packages(c("GGMncv", "space", "hdf5r"))
-#   devtools::install_github("PrzeChoj/pcglassoFast")
+# Requirements: the R environment in rbench.yml and the R packages in renv.lock
+# (both in this folder).  To reproduce it (Linux x86-64):
+#   micromamba env create -n rbench -f rbench.yml   # R 4.5.3, hdf5r, libraries
+#   then, in R from that environment:
+#   install.packages("renv", repos = "https://cloud.r-project.org")
+#   renv::restore(lockfile = "renv.lock")   # GGMncv, and space and pcglassoFast
+#                                           # from GitHub at the recorded commits
 #
 # BLAS is pinned to one thread by re-executing the script.
 #
 # By default only p = 256 and the mean degrees ⟨d⟩ ∈ {2, 17.5} are fit, for
-# every structure (DEFAULT_DIMS, DEFAULT_DEGREES).  The mean degrees can be
-# changed with the environment variable RUN_DEGREES (e.g. "2,17.5" or "all").
+# every structure (DEFAULT_DIMS, DEFAULT_DEGREES).
 #
 # Usage:
 #   Rscript run_r_methods.R                # p = 256, every structure
 #   Rscript run_r_methods.R 64             # only p = 64
 #   Rscript run_r_methods.R 256 torus      # only p = 256, torus
 #   Rscript run_r_methods.R all            # every p
-#   RUN_DEGREES=all Rscript run_r_methods.R   # every mean degree
 # =====================================================================
 
 # ---- pin BLAS to 1 thread (before any BLAS-linked package loads) -----
@@ -59,21 +61,13 @@ suppressPackageStartupMessages({
   library(hdf5r)
 })
 
-if (requireNamespace("RhpcBLASctl", quietly = TRUE)) {   # when sourced
-  RhpcBLASctl::blas_set_num_threads(1L)
-  try(RhpcBLASctl::omp_set_num_threads(1L), silent = TRUE)
-}
-
 # ---- configuration ---------------------------------------------------
 DATA_DIR   <- "data/"
 TRUTHS_DIR <- "truths/"
 EST_DIR    <- "estimations/"
 
 DEFAULT_DIMS    <- 256L           # NULL = every p
-DEFAULT_DEGREES <- {              # NULL = every mean degree
-  d <- Sys.getenv("RUN_DEGREES", "2,17.5")
-  if (d == "all") NULL else as.numeric(strsplit(d, ",")[[1]])
-}
+DEFAULT_DEGREES <- c(2, 17.5)     # NULL = every mean degree
 DEGREE_TOL  <- 1e-6   # stored ⟨d⟩ matched to DEFAULT_DEGREES within this
 MC_CORES   <- as.integer(Sys.getenv("SLURM_CPUS_PER_TASK", "12"))  # replicates in parallel
 OVERWRITE   <- FALSE  # refit existing groups
@@ -81,10 +75,8 @@ VERBOSE     <- FALSE  # print the error of each failed fit
 GAMMA_EBIC  <- 0.5
 
 # --- GGMncv (SCAD, MCP) ---
-# 0 = every n, 1 = only n ≥ p (environment variable GGM_MIN_N_RATIO)
-GGM_MIN_N_RATIO  <- as.numeric(Sys.getenv("GGM_MIN_N_RATIO", "0"))
-# seconds per replicate, checked after each λ (environment variable GGM_SWEEP_BUDGET_S)
-GGM_SWEEP_BUDGET_S <- as.numeric(Sys.getenv("GGM_SWEEP_BUDGET_S", "900"))
+# 0 = every n, 1 = only n ≥ p
+GGM_MIN_N_RATIO  <- 0
 USE_LLA         <- TRUE    # FALSE: one-step estimator from INITIAL
 INITIAL          <- "ledoit_wolf"  # "ledoit_wolf" | "glasso" | "diagonal" (one-step only)
 N_LAMBDA         <- 50L
@@ -94,8 +86,9 @@ GGMNCV_THR       <- 1e-4    # LLA stops when mean |ΔΘ| < GGMNCV_THR
 GGM_PATIENCE     <- 3L
 
 # --- PCGLASSO (pcglassoFast) ---
-# 0 = every n, 1 = only n ≥ p (environment variable PCG_MIN_N_RATIO)
-PCGLASSO_MIN_N_RATIO <- as.numeric(Sys.getenv("PCG_MIN_N_RATIO", "0"))
+# 1 = only n ≥ p, 0 = every n.  For n < p, pcglassoFast does not finish within
+# a reasonable time.
+PCGLASSO_MIN_N_RATIO <- 1
 N_PCG_LAMBDA    <- 20L
 PCG_LAM_LO_FRAC <- 0.05     # grid from LO to HI times √(log p / n)
 PCG_LAM_HI_FRAC <- 5.0
@@ -111,8 +104,6 @@ N_SPACE_LAMBDA       <- 20L
 SPACE_LAM_LO_FRAC    <- 0.5    # grid from LO to HI times λ_ref = √n Φ⁻¹(1 − α_ref/(2p²))
 SPACE_LAM_HI_FRAC    <- 5.0
 SPACE_PATH_ALPHA_REF <- 0.1
-
-EDGE_TOL <- 1e-8               # |r_ij| above this counts as an edge
 
 # ---- helpers ---------------------------------------------------------
 stopifnot(INITIAL %in% c("ledoit_wolf", "glasso", "diagonal"))
@@ -179,8 +170,7 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
     attrs = list(method = "ggmncv", penalty = penalty, ic = ic,
                  ebic_gamma = GAMMA_EBIC, initial = INITIAL, lla = USE_LLA,
                  maxit = GGMNCV_MAXIT, thr = GGMNCV_THR, patience = GGM_PATIENCE,
-                 sweep_budget_s = GGM_SWEEP_BUDGET_S,
-                 stop_codes = "1 patience, 2 end of grid, 3 time budget, 4 GGMncv error"),
+                 stop_codes = "1 patience, 2 end of grid, 3 GGMncv error"),
     fit = function(Xm, n, p, ut) {
       Rc  <- cor(Xm)
       # With LLA, GGMncv ignores `initial`, but without one it computes
@@ -191,7 +181,7 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
       lmax <- max(abs(Rc - diag(p)))
       lams <- exp(seq(log(lmax), log(LAMBDA_MIN_RATIO * lmax), length.out = N_LAMBDA))
       best <- NULL; best_ic <- Inf; best_lam <- NaN; worse <- 0L
-      stop_code <- 2L; nfit <- 0L; t0 <- Sys.time()
+      stop_code <- 2L; nfit <- 0L
       for (lam in lams) {
         # At small λ and n < p, GGMncv can fail inside its LLA loop.  Smaller λ
         # are harder still, so the sweep ends there and keeps the best fit.
@@ -201,7 +191,7 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
                          LLA = USE_LLA, maxit = GGMNCV_MAXIT, thr = GGMNCV_THR,
                          select = "lambda", store = FALSE, progress = FALSE),
           error = function(e) NULL)
-        if (is.null(f)) { stop_code <- 4L; break }
+        if (is.null(f)) { stop_code <- 3L; break }
         nfit <- nfit + 1L
         e   <- sum(f$adj[upper.tri(f$adj)] != 0)
         icv <- f$fit$ic
@@ -210,9 +200,6 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
         } else if (e > 0) {                # empty fits do not count
           worse <- worse + 1L
           if (worse >= GGM_PATIENCE) { stop_code <- 1L; break }
-        }
-        if (as.numeric(difftime(Sys.time(), t0, units = "secs")) > GGM_SWEEP_BUDGET_S) {
-          stop_code <- 3L; break
         }
       }
       if (is.null(best)) return(list(R = rep(NaN, nrow(ut)), edges = NaN,
@@ -232,7 +219,7 @@ make_pcglasso_method <- function(prefix) {
     attrs = list(method = "pcglassoFast", ic = "ebic", ebic_gamma = GAMMA_EBIC,
                  path = "warm", patience = PCG_PATIENCE),
     fit = function(Xm, n, p, ut) {
-      S     <- cov(Xm)
+      S     <- cor(Xm)            # sample correlation, as for the other estimators
       alpha <- if (is.null(PCGLASSO_ALPHA)) 4 / n else PCGLASSO_ALPHA
       lref  <- sqrt(log(p) / n)
       lams  <- exp(seq(log(PCG_LAM_HI_FRAC * lref), log(PCG_LAM_LO_FRAC * lref),
@@ -250,7 +237,7 @@ make_pcglasso_method <- function(prefix) {
         R0 <- res$R; diag(R0) <- 1; R0i <- res$R_inv; D0 <- as.numeric(res$D)
         Dvec  <- if (is.matrix(res$D)) diag(res$D) else as.numeric(res$D)
         Theta <- (Dvec %o% Dvec) * res$R
-        edges <- sum(abs(res$R[ut]) > EDGE_TOL)
+        edges <- sum(res$R[ut] != 0)
         ic    <- ggm_ebic(S, Theta, n, edges, p)
         if (is.finite(ic) && ic < best_ic) {
           best_ic <- ic; best_T <- Theta; best_lam <- lam; best_edges <- edges
@@ -287,7 +274,7 @@ make_space_ebic_method <- function() {
         if (is.null(fit) || is.null(fit$ParCor)) next
         Pc <- fit$ParCor; sig <- fit$sig.fit
         if (any(!is.finite(sig)) || any(sig <= 0)) next
-        Rv    <- Pc[ut]; edges <- sum(abs(Rv) > EDGE_TOL)
+        Rv    <- Pc[ut]; edges <- sum(Rv != 0)
         ssig  <- sqrt(sig)
         Theta <- -Pc * (ssig %o% ssig); diag(Theta) <- sig
         ic    <- ggm_ebic(S, Theta, n, edges, p)

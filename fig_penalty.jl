@@ -5,6 +5,9 @@
 #   bottom row: |∂_r pen(r, η)| / γ   (the probability of the spike)
 #   dotted:     r_c(η), where |∂_r pen| = γ/2
 
+import Pkg
+Pkg.activate(@__DIR__)
+
 using CairoMakie
 
 set_theme!(theme_latexfonts(); fontsize = 10)

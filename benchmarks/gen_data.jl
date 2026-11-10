@@ -21,6 +21,8 @@
 #   include("gen_data.jl"); build_truths(); check_truths(); build_datasets()
 # =====================================================================
 
+import Pkg
+Pkg.activate(joinpath(@__DIR__, ".."))
 include("structures.jl")
 
 const DIMS = [256]

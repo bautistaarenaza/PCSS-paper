@@ -16,6 +16,9 @@
 #   include("fig_overview.jl"); fig_overview(structure="torus", signal=0.0854)
 # =====================================================================
 
+import Pkg
+Pkg.activate(@__DIR__)
+
 using HDF5, Printf, Statistics, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------

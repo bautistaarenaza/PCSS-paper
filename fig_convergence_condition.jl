@@ -19,6 +19,9 @@
 #   julia fig_convergence_condition.jl
 # =====================================================================
 
+import Pkg
+Pkg.activate(@__DIR__)
+
 using LinearAlgebra, Printf, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------
