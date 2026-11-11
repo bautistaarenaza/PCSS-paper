@@ -38,6 +38,7 @@ export OPENBLAS_NUM_THREADS=1
 NTHREADS="${SLURM_CPUS_PER_TASK:-1}"
 
 echo "job $SLURM_JOB_ID on $(hostname) · $NTHREADS threads · $(date)"
+echo "CPU: $(lscpu | sed -n 's/^Model name: *//p')"
 echo "julia: $(julia --version)"
 
 if [ $# -eq 0 ]; then

@@ -613,10 +613,11 @@ function print_header(p, structure, degree, signal, n, M)
     p, structure, degree, signal, n, M)
 end
 
-function print_method_line(prefix, prec, rec; nfail=0, cached=false, stale=false)
+# seconds = wall-clock time of the M fits of the group (in parallel threads)
+function print_method_line(prefix, prec, rec; nfail=0, cached=false, stale=false, seconds=NaN)
   tag = cached ? "  (cached)" :
-        nfail > 0 ? @sprintf("  [nfail=%d]", nfail) :
-        stale ? "  (settings changed, refit)" : ""
+        nfail > 0 ? @sprintf("  (%.1fs, nfail=%d)", seconds, nfail) : @sprintf("  (%.1fs)", seconds)
+  stale && (tag *= "  (settings changed, refit)")
   pstr = isnan(prec) ? "  -  " : @sprintf("%.3f", prec)
   rstr = isnan(rec) ? "  -  " : @sprintf("%.3f", rec)
   @printf("   %-16s  precision %s   recall %s%s\n", prefix, pstr, rstr, tag)
@@ -694,6 +695,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
             store = alloc_store(reg.fields, p, L, M)
             failed = zeros(Bool, M)
             errs = Vector{Any}(undef, M)
+            t_fit = time()
             Threads.@threads for m in 1:M
               try
                 est = reg.fit(view(Xs, :, :, m), n, p, utri)
@@ -704,6 +706,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
                 nan_col!(store, reg.fields, m)
               end
             end
+            seconds = time() - t_fit
             nfail = count(failed)
             total_fail += nfail
             if verbose && nfail > 0
@@ -713,7 +716,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
             end
 
             prec, rec = pr_mean(store[:R], utriRs, M)
-            print_method_line(reg.prefix, prec, rec; nfail=nfail, stale=stale)
+            print_method_line(reg.prefix, prec, rec; nfail=nfail, stale=stale, seconds=seconds)
 
             grp = create_group(eout, eg)
             for (name, _) in reg.fields

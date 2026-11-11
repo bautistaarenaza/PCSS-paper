@@ -47,6 +47,7 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 export RUN_RMETHODS_PINNED=1
 
 echo "job $SLURM_JOB_ID on $(hostname) · ${SLURM_CPUS_PER_TASK:-1} CPUs · args: $* · $(date)"
+echo "CPU: $(lscpu | sed -n 's/^Model name: *//p')"
 echo "R: $(command -v Rscript)"
 Rscript run_r_methods.R "$@"
 echo "finished · $(date)"
