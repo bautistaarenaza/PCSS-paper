@@ -30,9 +30,9 @@ Pkg.activate(@__DIR__)
 using HDF5, Printf, Statistics, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------
-const TRUTHS_DIR = "benchmarks/truths/"
-const EST_DIR = "benchmarks/estimations/"
-const OUT_DIR = "figs/"
+const TRUTHS_DIR = joinpath(@__DIR__, "benchmarks", "truths")
+const EST_DIR = joinpath(@__DIR__, "benchmarks", "estimations")
+const OUT_DIR = joinpath(@__DIR__, "figs")
 const OUT_STEM = "pr_main"         # figs/pr_main_d<degree>.pdf
 
 const P = 256

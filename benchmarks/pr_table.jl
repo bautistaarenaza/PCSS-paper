@@ -24,12 +24,15 @@
 #   julia pr_table.jl
 # =====================================================================
 
+import Pkg
+Pkg.activate(joinpath(@__DIR__, ".."))
+
 using HDF5, Printf, Statistics
 
 # ---- configuration ---------------------------------------------------
-const TRUTHS_DIR = "truths/"
-const EST_DIR = "estimations/"
-const OUT_CSV = "pr_table.csv"
+const TRUTHS_DIR = joinpath(@__DIR__, "truths")
+const EST_DIR = joinpath(@__DIR__, "estimations")
+const OUT_CSV = joinpath(@__DIR__, "pr_table.csv")
 
 const P = 256
 const DEGREES = [2.0, 17.5]

@@ -25,7 +25,7 @@ Pkg.activate(@__DIR__)
 using LinearAlgebra, Printf, CairoMakie, LaTeXStrings
 
 # ---- configuration ---------------------------------------------------
-const OUT_FILE = "figs/coupling_limit_p256.pdf"
+const OUT_FILE = joinpath(@__DIR__, "figs", "coupling_limit_p256.pdf")
 const P = 256
 const FRACS = range(0.02, 0.95; length=94)   # values of r/r_PD
 

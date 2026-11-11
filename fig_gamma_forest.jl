@@ -28,7 +28,7 @@ using Random: AbstractRNG, Xoshiro, randexp
 using PCSS
 
 # ---- configuration ---------------------------------------------------
-const OUT_DIR = "figs/"
+const OUT_DIR = joinpath(@__DIR__, "figs")
 const D̄S = [1, 2, 3, 4]
 const NREPS = 50_000
 const SEED = 1

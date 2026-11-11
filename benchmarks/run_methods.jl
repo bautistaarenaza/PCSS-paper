@@ -40,9 +40,9 @@ using Random: Xoshiro
 using StatsFuns: norminvcdf
 using FastLapackInterface: HermitianEigenWs
 
-const DATA_DIR = "data/"
-const TRUTHS_DIR = "truths/"
-const EST_DIR = "estimations/"
+const DATA_DIR = joinpath(@__DIR__, "data")
+const TRUTHS_DIR = joinpath(@__DIR__, "truths")
+const EST_DIR = joinpath(@__DIR__, "estimations")
 
 # default banks (`nothing` = no restriction)
 const RUN_STRUCTURES = ["torus", "er", "pa"]

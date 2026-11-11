@@ -62,9 +62,14 @@ suppressPackageStartupMessages({
 })
 
 # ---- configuration ---------------------------------------------------
-DATA_DIR   <- "data/"
-TRUTHS_DIR <- "truths/"
-EST_DIR    <- "estimations/"
+# data/, truths/ and estimations/ are next to this script (getwd() when sourced)
+SCRIPT_DIR <- local({
+  f <- sub("^--file=", "", grep("^--file=", commandArgs(FALSE), value = TRUE))
+  if (length(f) == 1L) dirname(normalizePath(f)) else getwd()
+})
+DATA_DIR   <- file.path(SCRIPT_DIR, "data")
+TRUTHS_DIR <- file.path(SCRIPT_DIR, "truths")
+EST_DIR    <- file.path(SCRIPT_DIR, "estimations")
 
 DEFAULT_DIMS    <- 256L           # NULL = every p
 DEFAULT_DEGREES <- c(2, 17.5)     # NULL = every mean degree

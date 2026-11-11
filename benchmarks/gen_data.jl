@@ -28,8 +28,8 @@ include("structures.jl")
 const DIMS = [256]
 const STRUCTURE_GROUPS = [(:torus, :er), (:pa,)]
 const N_TRUTHS = 2^4               # ground truths per (structure, degree, magnitude)
-const TRUTHS_DIR = "truths/"
-const DATA_DIR = "data/"
+const TRUTHS_DIR = joinpath(@__DIR__, "truths")
+const DATA_DIR = joinpath(@__DIR__, "data")
 const TRUTH_SEED = 0x5712
 const DATA_SEED = 0xD47A
 

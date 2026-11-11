@@ -60,5 +60,6 @@ end
 rowgap!(fig.layout, 6)
 colgap!(fig.layout, 12)
 
-mkpath("figs")
-save("figs/penalty.pdf", fig; pt_per_unit = 1)
+outfile = joinpath(@__DIR__, "figs", "penalty.pdf")
+mkpath(dirname(outfile))
+save(outfile, fig; pt_per_unit = 1)
