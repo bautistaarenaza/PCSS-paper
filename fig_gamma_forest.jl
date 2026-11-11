@@ -10,11 +10,13 @@
 # random numbers), so differences between points are not Monte Carlo noise.
 #
 # Cost: at d̄ = m̄ there are 791 configurations for m̄ = 5, 3983 for m̄ = 6,
-# 19297 for m̄ = 7 and 90815 for m̄ = 8, so the last point dominates.
+# 19297 for m̄ = 7 and 90815 for m̄ = 8, and several times more for each further
+# m̄, so the points m̄ = 9 and 10 dominate and recomputing is much slower than
+# reading the CSV shipped in figs/.
 #
 # Usage:
-#   julia fig_gamma_forest.jl                    # n = 64, p = 256, q = 0.05
-#   julia fig_gamma_forest.jl 32 256 0.01 8      # n p q m̄max
+#   julia fig_gamma_forest.jl                    # n = 64, p = 256, q = 0.05, m̄ ≤ 10
+#   julia fig_gamma_forest.jl 32 256 0.01 10     # n p q m̄max
 #   julia fig_gamma_forest.jl --recompute        # ignore an existing CSV
 #   include("fig_gamma_forest.jl"); fig_gamma_forest(64, 256; q=0.05)
 # =====================================================================
@@ -131,7 +133,7 @@ function read_gamma_csv(file, p, m̄s, d̄s)
 end
 
 # ---- main ------------------------------------------------------------
-function fig_gamma_forest(n::Int, p::Int; q::Float64=0.05, m̄s=1:8, d̄s=D̄S,
+function fig_gamma_forest(n::Int, p::Int; q::Float64=0.05, m̄s=1:10, d̄s=D̄S,
   nreps::Int=NREPS, seed::Int=SEED, ylims=YLIMS, recompute::Bool=false)
   q > 0.5 && @warn "q is the level of the calibration: q = $q gives the $(1 - q)-quantile"
   stem = joinpath(OUT_DIR, @sprintf("gamma_forest_n%d_p%d_q%g", n, p, q))
@@ -181,6 +183,6 @@ if abspath(PROGRAM_FILE) == @__FILE__
   n = length(args) ≥ 1 ? parse(Int, args[1]) : 64
   p = length(args) ≥ 2 ? parse(Int, args[2]) : 256
   q = length(args) ≥ 3 ? parse(Float64, args[3]) : 0.05
-  m̄max = length(args) ≥ 4 ? parse(Int, args[4]) : 8
+  m̄max = length(args) ≥ 4 ? parse(Int, args[4]) : 10
   fig_gamma_forest(n, p; q=q, m̄s=1:m̄max, recompute=recompute)
 end
