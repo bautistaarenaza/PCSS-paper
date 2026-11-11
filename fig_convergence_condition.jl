@@ -4,14 +4,23 @@
 #     2 C_Γ C_J Σ̃*_{max,S} Σ̃*_{∞,S} < 1
 # against r/r_PD, for four ground truths with p = 256 and R* = r B, where B is
 # a 0/1 adjacency pattern and r_PD = 1/φ_max(B) is the largest r for which
-# Θ* = I − r B is positive definite.  Writes figs/coupling_limit_p256.pdf and
-# prints the value of r/r_PD at which the left-hand side reaches one.
+# Θ* = I − r B is positive definite.  Writes figs/coupling_limit_p256.pdf
+# (the coupling figure) and prints the table of thresholds: for each ground
+# truth, the value of r/r_PD up to which the condition above holds, and the
+# same value for the irrepresentability condition of Ravikumar et al. (2011),
+#     ‖Γ*_{S^c S} (Γ*_{SS})⁻¹‖_∞ < 1,   Γ* = Σ* ⊗ Σ*,
+# where S contains the edges, in both orders, and the diagonal pairs (i, i),
+# and S^c the remaining pairs.  It is evaluated at Λ* = I, so Σ* = (Θ*)⁻¹.
+# A threshold of 1 means that the condition holds for every r < r_PD.
 #
 # Ground truths: a chain on 256 vertices, an open 16 × 16 lattice, 16 disjoint
 # stars with 15 leaves, and 16 disjoint copies of K_{2,14}.  Disjoint copies
-# leave the curve unchanged, since every constant is a maximum over blocks.
-# All four graphs are bipartite, so the signs of the partial correlations do
-# not matter.
+# leave the curves and the thresholds unchanged, since every constant is a
+# maximum over blocks.  All four graphs are bipartite, so the signs of the
+# partial correlations do not matter.
+#
+# Runtime: a few minutes, mostly the irrepresentability thresholds of the
+# chain and the lattice.
 #
 # The colours match those of the graphs drawn next to the figure in the paper.
 #
@@ -103,27 +112,55 @@ function coupling_lhs(B::Matrix{Float64}, r::Real)
   return 2 * CΓ * CJ * Σmax_S * Σinf_S
 end
 
-# r/r_PD at which coupling_lhs reaches one, by bisection (it increases with r)
-function threshold_fraction(B::Matrix{Float64}; tol::Float64=1e-5)
+# ---- the irrepresentability condition of Ravikumar et al. (2011) -----
+# ‖Γ*_{S^c S} (Γ*_{SS})⁻¹‖_∞ for R* = r B and Λ* = I, with Γ* = Σ* ⊗ Σ* and S the
+# edges, in both orders, plus the diagonal pairs.  The rows of Γ*_{S^c S} are
+# built for one first index i at a time, so the p² × p² matrix Γ* is never formed.
+function irrepresentability_lhs(B::Matrix{Float64}, r::Real)
+  p = size(B, 1)
+  Σ = inv(Matrix{Float64}(I, p, p) .- r .* B)
+  Σ = (Σ .+ Σ') ./ 2                                # remove round-off asymmetry
+
+  onS = (B .!= 0) .| Matrix{Bool}(I, p, p)
+  S = findall(onS)
+  iS = [c[1] for c in S]
+  jS = [c[2] for c in S]
+  W = inv(Σ[iS, iS] .* Σ[jS, jS])                   # (Γ*_SS)⁻¹
+
+  value = 0.0
+  for i in 1:p
+    M = (Σ[:, jS] .* Σ[i, iS]') * W                 # rows (i, j), j = 1, …, p
+    for j in 1:p
+      onS[i, j] || (value = max(value, sum(abs, @view M[j, :])))
+    end
+  end
+  return value
+end
+
+# ---- thresholds --------------------------------------------------------
+# r/r_PD at which lhs(B, r) reaches one, by bisection (lhs increases with r);
+# 1 if it stays below one for every r < r_PD
+function threshold_fraction(lhs, B::Matrix{Float64}; tol::Float64=1e-5)
   a = r_pd(B)
   lo, hi = 0.0, 1.0 - 1e-6
-  coupling_lhs(B, hi * a) < 1 && return NaN
+  lhs(B, hi * a) < 1 && return 1.0
   while hi - lo > tol
     mid = (lo + hi) / 2
-    coupling_lhs(B, mid * a) < 1 ? (lo = mid) : (hi = mid)
+    lhs(B, mid * a) < 1 ? (lo = mid) : (hi = mid)
   end
   return lo
 end
 
-# ---- figure ----------------------------------------------------------
+# ---- figure and table ------------------------------------------------
 function fig_convergence_condition(; outfile=OUT_FILE)
+  # (name in the table, legend label, adjacency pattern)
   families = [
-    ("Chain", path_graph(P)),
-    ("2D lattice", lattice_graph(16)),
-    (L"Star, $d = 15$", copies(star_graph(15), 16)),
-    (L"$K_{2,14}$", copies(bipartite_graph(2, 14), 16)),
+    ("Chain", "Chain", path_graph(P)),
+    ("2D lattice", "2D lattice", lattice_graph(16)),
+    ("Star, d = 15", L"Star, $d = 15$", copies(star_graph(15), 16)),
+    ("K_{2,14}", L"$K_{2,14}$", copies(bipartite_graph(2, 14), 16)),
   ]
-  @assert all(size(B, 1) == P for (_, B) in families)
+  @assert all(size(B, 1) == P for (_, _, B) in families)
 
   set_theme!(theme_latexfonts(); fontsize=FONTSIZE)
   fig = Figure(size=FIG_SIZE, figure_padding=(4, 10, 4, 4))
@@ -135,12 +172,10 @@ function fig_convergence_condition(; outfile=OUT_FILE)
     xticksize=TICK_LEN, yticksize=TICK_LEN, xgridcolor=GRID_COLOR, xgridwidth=GRID_W,
     ygridvisible=false)
 
-  for (k, (name, B)) in enumerate(families)
+  for (k, (_, label, B)) in enumerate(families)
     a = r_pd(B)
     lhs = [coupling_lhs(B, f * a) for f in FRACS]
-    lines!(ax, FRACS, lhs; color=COLORS[k], linewidth=1.2, label=name)
-    f_c = threshold_fraction(B)
-    @printf("%-16s r_PD = %.4f   r_c = %.4f   r_c/r_PD = %.3f\n", name, a, f_c * a, f_c)
+    lines!(ax, FRACS, lhs; color=COLORS[k], linewidth=1.2, label=label)
   end
   hlines!(ax, [1.0]; color=:gray50, linestyle=:dash, linewidth=0.8)
   xlims!(ax, 0, 1)
@@ -151,6 +186,14 @@ function fig_convergence_condition(; outfile=OUT_FILE)
   save(outfile, fig; pt_per_unit=1)
   set_theme!()
   println("wrote ", outfile)
+
+  println("\nValue of r/r_PD up to which each condition holds (table of thresholds)")
+  @printf("%-14s %9s %16s %20s\n", "Ground truth", "r_PD", "weak coupling", "irrepresentability")
+  for (name, _, B) in families
+    f_c = threshold_fraction(coupling_lhs, B)
+    f_irr = threshold_fraction(irrepresentability_lhs, B)
+    @printf("%-14s %9.4f %10.2f (%.4f) %13.2f (%.4f)\n", name, r_pd(B), f_c, f_c, f_irr, f_irr)
+  end
   return fig
 end
 
