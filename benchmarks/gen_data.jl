@@ -16,6 +16,9 @@
 # Ground truths use TRUTH_SEED and samples use DATA_SEED, each hashed with the
 # configuration and the replicate.
 #
+# Only the conditions of the paper are generated: ⟨d⟩ ∈ DEGREES and n = 2^k p
+# for k = −3, …, 4.
+#
 # Usage:
 #   julia gen_data.jl
 #   include("gen_data.jl"); build_truths(); check_truths(); build_datasets()
@@ -26,6 +29,7 @@ Pkg.activate(joinpath(@__DIR__, ".."))
 include("structures.jl")
 
 const DIMS = [256]
+const DEGREES = [2.0, 17.5]        # mean degrees ⟨d⟩
 const STRUCTURE_GROUPS = [(:torus, :er), (:pa,)]
 const N_TRUTHS = 2^4               # ground truths per (structure, degree, magnitude)
 const TRUTHS_DIR = joinpath(@__DIR__, "truths")
@@ -33,14 +37,14 @@ const DATA_DIR = joinpath(@__DIR__, "data")
 const TRUTH_SEED = 0x5712
 const DATA_SEED = 0xD47A
 
-# n = 2^k p for k = −4, …, 4
-sample_sizes(p::Integer) = 2 .^ ((round(Int, log2(p))-4):(round(Int, log2(p))+4))
+# n = 2^k p for k = −3, …, 4
+sample_sizes(p::Integer) = 2 .^ ((round(Int, log2(p))-3):(round(Int, log2(p))+4))
 
 # ---- ground truths ----------------------------------------------------
-function build_truths(; dims=DIMS, groups=STRUCTURE_GROUPS, M::Int=N_TRUTHS,
+function build_truths(; dims=DIMS, degrees=DEGREES, groups=STRUCTURE_GROUPS, M::Int=N_TRUTHS,
   truths_dir=TRUTHS_DIR, base_seed::Integer=TRUTH_SEED, overwrite::Bool=false)
   for p in dims, group in groups
-    generate_structure_bank(p; grid=sensible_grid(p; structures=group),
+    generate_structure_bank(p; grid=sensible_grid(p; degrees=degrees, structures=group),
       structures=group, M=M, truths_dir=truths_dir, base_seed=base_seed,
       overwrite=overwrite)
   end
