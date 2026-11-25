@@ -246,7 +246,7 @@ end
 const PCSS_NPATH = 4             # stages of the continuation path
 const PCSS_Q = 0.05              # level q of γ_q(m̄, d̄)
 const PCSS_MBAR = 5
-const PCSS_DBAR = 2
+const PCSS_DBAR = 1
 const PCSS_GAMMA_NREPS = 50_000  # Monte Carlo replicates for γ_q(m̄, d̄)
 const PCSS_GAMMA_SEED = 0x6A11
 const PCSS_EBIC_NPATH = 4

@@ -16,7 +16,10 @@
 # With BAND = :quartiles (default), points are medians over the ground truths
 # and bands go from the 0.25- to the 0.75-quantile.  With BAND = :se, points are
 # means and bands ± one standard error of the mean.  Precision leaves out the
-# estimates with no edge, and both leave out failed fits.
+# estimates with no edge, and both leave out failed fits.  A precision point
+# computed from fewer than PREC_MIN_GT ground truths (those whose estimate has
+# at least one edge) is drawn hollow.  The printed lines give, after each
+# precision, the number of ground truths it was computed from.
 #
 # Usage:
 #   julia fig_pr_main.jl                    # every anchor in CONFIGS
@@ -61,6 +64,8 @@ const CONFIGS = [:d2, :d17p5]      # figures drawn when no anchor is named
 const SHOW_ANCHOR = true           # dotted vertical line at the anchor value
 const PCSS_RC_RULE = true          # PCSS edges: |r_ij| > r_c(η̂) (false: r_ij ≠ 0)
 const BAND = :quartiles            # :quartiles (median, 0.25–0.75) | :se (mean ± SE)
+const PREC_MIN_GT = 8              # fewer ground truths behind a precision point: hollow (0: never)
+const HOLLOW_STROKE = 0.7          # outline width of hollow markers (pt)
 
 const XLABEL_N = L"n/p"
 const XLABEL_R = L"r^*"
@@ -194,7 +199,7 @@ function load_method(prefix, p, s; degree, est_dir=EST_DIR, truths_dir=TRUTHS_DI
         pc, pl, ph = summarize(precs)
         rc, rl, rh = summarize(recs)
         push!(rows, (signal=att_f64(a, "signal"), n=att_int(a, "n"),
-          prec=pc, prec_lo=pl, prec_hi=ph, rec=rc, rec_lo=rl, rec_hi=rh))
+          prec=pc, prec_lo=pl, prec_hi=ph, prec_n=length(precs), rec=rc, rec_lo=rl, rec_hi=rh))
       end
     end
   end
@@ -272,6 +277,18 @@ function gapped_band!(ax, x, lo, hi, color)
   return nothing
 end
 
+# scatter with filled markers, and hollow ones where `hollow` is true
+function scatter_hollow!(ax, x, y, hollow, color, marker, markersize)
+  full = .!hollow
+  any(full) && scatter!(ax, x[full], y[full]; color=color, marker=marker, markersize=markersize)
+  any(hollow) && scatter!(ax, x[hollow], y[hollow]; color=:white, strokecolor=color,
+    strokewidth=HOLLOW_STROKE, marker=marker, markersize=markersize)
+  return nothing
+end
+
+# precision points computed from fewer than PREC_MIN_GT ground truths
+few(rows) = Bool[r.prec_n < PREC_MIN_GT for r in rows]
+
 function draw_method!(axr, axp, x, d, color, marker, label)
   rec = [r.rec for r in d]
   prec = [r.prec for r in d]
@@ -280,7 +297,7 @@ function draw_method!(axr, axp, x, d, color, marker, label)
   scatter!(axr, x, rec; color=color, marker=marker, markersize=5)
   gapped_band!(axp, x, plot_prec.([r.prec_lo for r in d]), plot_prec.([r.prec_hi for r in d]), color)
   lines!(axp, x, plot_prec.(prec); color=(color, LINE_ALPHA), linewidth=1.0)
-  scatter!(axp, x, plot_prec.(prec); color=color, marker=marker, markersize=4)
+  scatter_hollow!(axp, x, plot_prec.(prec), few(d), color, marker, 4)
   low = filter(v -> isfinite(v) && v < PREC_FLOOR, prec)
   isempty(low) || @info "precision below the panel floor, off the panel" label minimum(low)
   return nothing
@@ -329,7 +346,8 @@ function fig_pr_main(; config=nothing, outfile=nothing, est_dir=EST_DIR, truths_
       data[s][pref] = sl
       @printf("%-6s %-16s ⟨d⟩ %.2f  r* %.4f  n-row:", s, pref, anc.degree, sig)
       for r in sl.n
-        @printf("  %d (P %s, R %.2f)", r.n, isnan(r.prec) ? " -  " : @sprintf("%.2f", r.prec), r.rec)
+        @printf("  %d (P %s, R %.2f)", r.n,
+          isnan(r.prec) ? " -  " : @sprintf("%.2f/%d", r.prec, r.prec_n), r.rec)
       end
       println()
     end

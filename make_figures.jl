@@ -39,11 +39,11 @@ const EST_DIR = joinpath(ROOT, "benchmarks", "estimations")
 # (model, ⟨d⟩, r*) of the overview figures, as in their captions; the nearest
 # stored r* is used
 const OVERVIEWS = [
-  ("er", 17.5, 0.1068),       # main text
+  ("er", 17.5, 0.1053),       # main text
   ("er", 2.0, 0.2253),        # supplement
   ("torus", 2.0, 0.2253),
   ("pa", 2.0, 0.1409),
-  ("torus", 17.5, 0.1068),
+  ("torus", 17.5, 0.1053),
   ("pa", 17.5, 0.0822),
 ]
 

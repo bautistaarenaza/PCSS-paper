@@ -9,7 +9,10 @@
 # and SHOW_BANDS adds bands from the 0.25- to the 0.75-quantile.  With
 # BAND = :se, points are means, and SHOW_BANDS adds ± one standard error of the
 # mean.  Precision leaves out the estimates with no edge, and both leave out
-# failed fits.
+# failed fits.  A precision point computed from fewer than PREC_MIN_GT ground
+# truths (those whose estimate has at least one edge) is drawn hollow.  The
+# printed lines give, after each precision, the number of ground truths it
+# was computed from.
 #
 # Usage:
 #   julia fig_overview.jl
@@ -53,6 +56,8 @@ const PREC_LIMS = (0.70, 1.01)     # y-range of the precision panel
 const BAND = :quartiles            # :quartiles (median, 0.25–0.75) | :se (mean ± SE)
 const SHOW_BANDS = false           # draw the bands of BAND
 const PCSS_RC_RULE = true          # PCSS edges: |r_ij| > r_c(η̂) (false: r_ij ≠ 0)
+const PREC_MIN_GT = 8              # fewer ground truths behind a precision point: hollow (0: never)
+const HOLLOW_STROKE = 0.7          # outline width of hollow markers (pt)
 
 # styling (as in fig_pr_main.jl)
 const FIG_SIZE = (504, 220)        # in pt (7 in wide)
@@ -172,7 +177,8 @@ function load_curve(prefix, p, s; degree, signal, n_range, est_dir=EST_DIR, trut
         precs, recs = pr_replicates(R, utriRs, att_int(gr.a, "M"))
         pc, pl, ph = summarize(precs)
         rc, rl, rh = summarize(recs)
-        push!(rows, (n=n, prec=pc, prec_lo=pl, prec_hi=ph, rec=rc, rec_lo=rl, rec_hi=rh))
+        push!(rows, (n=n, prec=pc, prec_lo=pl, prec_hi=ph, prec_n=length(precs),
+          rec=rc, rec_lo=rl, rec_hi=rh))
       end
     end
   end
@@ -184,14 +190,27 @@ end
 ratio_label(x) = latexstring("2^{$(round(Int, log2(x)))}")
 ratio_ticks(xs) = (xs, ratio_label.(xs))
 
-# NaN values leave gaps
-function draw_curve!(ax, x, y, lo, hi, color, marker)
+
+# scatter with filled markers, and hollow ones where `hollow` is true
+function scatter_hollow!(ax, x, y, hollow, color, marker, markersize)
+  full = .!hollow
+  any(full) && scatter!(ax, x[full], y[full]; color=color, marker=marker, markersize=markersize)
+  any(hollow) && scatter!(ax, x[hollow], y[hollow]; color=:white, strokecolor=color,
+    strokewidth=HOLLOW_STROKE, marker=marker, markersize=markersize)
+  return nothing
+end
+
+# precision points computed from fewer than PREC_MIN_GT ground truths
+few(rows) = Bool[r.prec_n < PREC_MIN_GT for r in rows]
+
+# NaN values leave gaps; the points where `hollow` is true are drawn hollow
+function draw_curve!(ax, x, y, lo, hi, color, marker; hollow=falses(length(x)))
   if SHOW_BANDS
     ok = isfinite.(y)
     any(ok) && band!(ax, x[ok], lo[ok], hi[ok]; color=(color, BAND_ALPHA))
   end
   lines!(ax, x, y; color=(color, LINE_ALPHA), linewidth=1.2)
-  scatter!(ax, x, y; color=color, marker=marker, markersize=5)
+  scatter_hollow!(ax, x, y, hollow, color, marker, 5)
   return nothing
 end
 
@@ -213,7 +232,8 @@ function fig_overview(; structure=STRUCTURE, degree=DEGREE, signal=SIGNAL, n_ran
       @warn "methods disagree on the stored condition" pref u used
     @printf("%-16s ⟨d⟩ %.2f  r* %.4f  n:", pref, u.degree, u.signal)
     for r in rows
-      @printf("  %d (P %s, R %.2f)", r.n, isnan(r.prec) ? " -  " : @sprintf("%.2f", r.prec), r.rec)
+      @printf("  %d (P %s, R %.2f)", r.n,
+        isnan(r.prec) ? " -  " : @sprintf("%.2f/%d", r.prec, r.prec_n), r.rec)
     end
     println()
   end
@@ -237,7 +257,7 @@ function fig_overview(; structure=STRUCTURE, degree=DEGREE, signal=SIGNAL, n_ran
     isempty(rows) && continue
     x = Float64[r.n / P for r in rows]
     draw_curve!(axp, x, [r.prec for r in rows], [r.prec_lo for r in rows],
-      [r.prec_hi for r in rows], COLORS[k], MARKERS[k])
+      [r.prec_hi for r in rows], COLORS[k], MARKERS[k]; hollow=few(rows))
     draw_curve!(axr, x, [r.rec for r in rows], [r.rec_lo for r in rows],
       [r.rec_hi for r in rows], COLORS[k], MARKERS[k])
     low = filter(v -> isfinite(v) && v < PREC_LIMS[1], [r.prec for r in rows])

@@ -50,7 +50,7 @@ Figure and table numbers refer to the submitted version.
 | Figure 4, right (the four graphs) | drawn in TikZ in the LaTeX source | none | |
 | Table 1 (thresholds) | printed | `fig_convergence_condition.jl` | nothing |
 | Figure 5 (degrees and clustering of the ground truths) | `figs/truths_d17p5.pdf` | `fig_truths.jl` | `truths/` |
-| Figure 6 (overview, Erdős–Rényi, ⟨d⟩ = 17.5) | `figs/overview_er_d17p5_r0p1068.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
+| Figure 6 (overview, Erdős–Rényi, ⟨d⟩ = 17.5) | `figs/overview_er_d17p5_r0p1053.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
 | Figures 7 and 8 (precision and recall of PCSS, NR (MB) and MCP) | `figs/pr_main_d2.pdf`, `figs/pr_main_d17p5.pdf` | `fig_pr_main.jl` | `truths/`, `estimations/` |
 | Figures 9–13 (overview, other models and ⟨d⟩) | `figs/overview_{er,torus,pa}_d2_*.pdf`, `figs/overview_{torus,pa}_d17p5_*.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
 | Numbers in the text of the simulations section | printed | `benchmarks/pr_table.jl`, then `benchmarks/paper_numbers.jl` | `pr_table.csv` (shipped), or `truths/` and `estimations/` to recompute it |
@@ -103,7 +103,7 @@ Table 1 and the in-text numbers (from the shipped `pr_table.csv`).
 
 ### From scratch
 
-1. **Ground truths and samples** (TODO minutes):
+1. **Ground truths and samples** (about 7 minutes):
 
    ```
    julia benchmarks/gen_data.jl
@@ -112,7 +112,7 @@ Table 1 and the in-text numbers (from the shipped `pr_table.csv`).
    This writes 10 ground-truth configurations (2 mean degrees × 5 magnitudes,
    16 ground truths each) per model to `benchmarks/truths/`, and 16 samples at
    each of the 8 sample sizes n = 32, …, 4096 per configuration to
-   `benchmarks/data/` (about TODO GB). Every ground truth and sample is drawn
+   `benchmarks/data/` (about 7 GB). Every ground truth and sample is drawn
    with its own seed, derived from the configuration and the replicate.
 
 2. **Estimators.** The fits are run as Slurm jobs, one model per job. From
@@ -140,20 +140,25 @@ Table 1 and the in-text numbers (from the shipped `pr_table.csv`).
 
 ### Computing time and hardware
 
-The fits were run on a Slurm cluster with TODO-CPU nodes, with 16 CPUs per job
-(the 16 replicates of each condition are fit in parallel). Wall-clock time per
-model on one node, from the logs of the runs:
+The fits were run on a Slurm cluster, with 16 CPUs per job (the 16 replicates
+of each condition are fit in parallel), on AMD EPYC 73F3 nodes (all Julia jobs
+and one R job) and AMD EPYC 7443 nodes (two R jobs), with Julia 1.13.2.
+Wall-clock time on one node for the three models, from the logs of the runs:
 
-| Estimator | Time per model |
+| Estimator | Time |
 |---|---|
-| PCSS (EBIC) | TODO (about 30 h) |
-| PCSS (γ_q) | TODO |
-| GLASSO | TODO |
-| NR (MB), NR (EBIC) | TODO (minutes) |
-| SCAD, MCP | TODO |
-| PCGLASSO | TODO |
-| SPACE | TODO |
-| **All estimators, three models** | **TODO (about 100 h on one node; about 1.5 days with the nine jobs in parallel)** |
+| PCSS (EBIC) | 142 h (36 h, 47 h and 59 h for the three jobs) |
+| SPACE | 9 h |
+| PCSS (γ_q) | 7 h |
+| GLASSO | 5 h |
+| SCAD, MCP | 20 min each |
+| PCGLASSO | 8 min |
+| NR (MB), NR (EBIC) | 4 min together |
+| **All estimators** | **about 164 h (about 2600 core-hours); 2.5 days with the nine jobs in parallel** |
+
+Most of the time of PCSS (EBIC) goes to the smallest samples: a group of 16
+replicates takes about an hour at n = 32 and 64, and about 10 minutes for
+n ≥ 256. `gen_data.jl` took about 7 minutes on an AMD EPYC 9384X.
 
 The figure scripts and `pr_table.jl` take TODO minutes in total on a laptop.
 
@@ -163,7 +168,7 @@ All data are simulated.
 
 - `benchmarks/truths/` (ground truths, about 120 MB): archived at TODO-DOI.
   `gen_data.jl` regenerates them.
-- `benchmarks/data/` (samples, about TODO GB): not archived; `gen_data.jl`
+- `benchmarks/data/` (samples, about 7 GB): not archived; `gen_data.jl`
   regenerates them from the ground truths.
 - `benchmarks/estimations/` (fits of every estimator, about TODO GB):
   archived at TODO-DOI, so that the figures and the numbers can be checked
@@ -178,6 +183,7 @@ All data are simulated.
   reproduced exactly; with other versions, the archived ground truths (and
   `gen_data.jl` run on them) give the samples used in the paper.
 - Floating-point results of the fits can differ in the last digits between
-  CPUs and BLAS builds. The fits in the paper ran on TODO-CPU nodes.
+  CPUs and BLAS builds. The fits in the paper ran on the AMD EPYC nodes listed
+  above.
 - γ_q is computed by Monte Carlo with 5·10⁴ replicates and a fixed seed
   (`run_methods.jl`), so it is the same in every run.
