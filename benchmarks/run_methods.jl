@@ -25,7 +25,7 @@
 # Usage:
 #   julia -t auto run_methods.jl
 #   include("run_methods.jl"); run_methods(methods=[:pcss, :pcss_ebic])
-#   include("run_methods.jl"); run_methods(dims=[64], structures=[:torus], overwrite=true)
+#   include("run_methods.jl"); run_methods(structures=[:torus], overwrite=true)
 #   include("run_methods.jl"); run_methods(dims=nothing, structures=nothing)  # every bank
 # =====================================================================
 
@@ -75,8 +75,8 @@ function select_banks(data_dir, dims, structures)
   return files
 end
 
-# wall-clock time in Argentina (UTC−3)
-art_now() = Dates.format(now(UTC) - Hour(3), "yyyy-mm-dd HH:MM:SS")
+# local wall-clock time, for the progress lines
+now_str() = Dates.format(now(), "yyyy-mm-dd HH:MM:SS")
 
 # =====================================================================
 # GLASSO
@@ -622,7 +622,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
     files = select_banks(data_dir, dims, structures)
     @printf("running [%s] on [%s] · %d thread(s) · BLAS %d · %s\n",
       join(string.(methods), ", "), join(files, ", "),
-      Threads.nthreads(), blas_threads, art_now())
+      Threads.nthreads(), blas_threads, now_str())
     isempty(files) && @warn "no data bank in $data_dir matches dims = $dims, structures = $structures"
 
     for f in files
@@ -720,7 +720,7 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
       end
     end
     @printf("done · %.1f min · %d failure(s) · %s\n",
-      (time() - t0) / 60, total_fail, art_now())
+      (time() - t0) / 60, total_fail, now_str())
   finally
     BLAS.set_num_threads(blas0)
   end

@@ -38,7 +38,6 @@
 #
 # Usage:
 #   Rscript run_r_methods.R                # p = 256, every structure
-#   Rscript run_r_methods.R 64             # only p = 64
 #   Rscript run_r_methods.R 256 torus      # only p = 256, torus
 #   Rscript run_r_methods.R all            # every p
 # =====================================================================
