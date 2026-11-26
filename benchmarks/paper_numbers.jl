@@ -14,7 +14,10 @@
 #   * The two choices of hyperparameter of PCSS agree in a condition when their
 #     median recalls differ by at most AGREE_REC and their median precisions by
 #     at most AGREE_PREC.  Two missing precisions count as equal, and one
-#     missing precision as different.
+#     missing precision as different.  In the other conditions, PCSS (γ_q) is
+#     checked to be the more conservative of the two: a median recall at most
+#     that of PCSS (EBIC), and, where both estimate edges, a median precision at
+#     least as high.  The exceptions are listed.
 #   * PCSS (γ_q) recovers part of the support when its median recall exceeds
 #     ACTIVE.  The remaining conditions are those in which it recovers almost
 #     nothing.
@@ -23,10 +26,14 @@
 #     never higher.
 #   * An estimator estimates edges in a condition when its median precision is
 #     not missing.
-#   * The precision and recall figures (fig_pr_main.jl) show, for each mean
-#     degree, the sample sizes at one magnitude and the magnitudes at one sample
-#     size (ANCHORS).  The comparison with MCP there is restricted to the points
-#     at which PCSS recovers part of the support.
+#   * The precision and recall figures (fig_pr_main.jl), one per mean degree,
+#     show the sample sizes at one magnitude and the magnitudes at one sample
+#     size (ANCHORS).  A precision point is filled when at least PREC_MIN_GT
+#     ground truths have edges, as in the figures, and the lowest precisions
+#     are given over all points and over the filled ones.  The comparison with
+#     MCP is restricted to the points at which PCSS recovers part of the support.
+#   * The appendix paragraph on the other figures quotes the conditions listed in
+#     the section "Appendix: figures of the other models" (see there).
 #   * PCSS (γ_q) with d̄ = 1 and with d̄ = 2 agree in a condition when they have
 #     the same number of estimates without edges, and their mean precisions and
 #     mean recalls differ by at most DBAR_AGREE.  Two missing precisions count
@@ -34,8 +41,9 @@
 #     it has more estimates without edges or a lower mean recall.
 #
 # Prints each quantity, then the medians of the conditions of the overview
-# figures (fig_overview.jl), which the text quotes, and finally the comparison
-# of d̄ = 1 and d̄ = 2.
+# figures (fig_overview.jl), which the text quotes, the conditions quoted in the
+# appendix paragraph on the other figures, and finally the comparison of d̄ = 1
+# and d̄ = 2.
 #
 # Usage:
 #   julia paper_numbers.jl
@@ -61,11 +69,13 @@ const EMPTY_METHODS = ["GLASSO_eBIC", "PCGLASSO_EBIC", "SPACE_EBIC"]
 
 const AGREE_REC = 0.02
 const AGREE_PREC = 0.01
-const MORE_REC = 0.05              # "recovers more" by PCSS (EBIC)
 const ACTIVE = 0.01
 const NR_EBIC_PREC = 0.5
 const NONCONVEX_PREC = 0.9
 const DBAR_AGREE = 0.01            # agreement of d̄ = 1 and d̄ = 2
+const PREC_MIN_GT = 8              # filled precision point: at least this many ground truths with edges
+const APPX_PREC = 0.95             # precision threshold of the appendix paragraph
+const APPX_EBIC_METHODS = ["GLASSO_eBIC", "PCGLASSO_EBIC", "SCAD_EBIC_lla", "SPACE_EBIC", "MCP_EBIC_lla"]
 
 # rank k of r* = (k/5) r_max and n of the two slices of each precision and
 # recall figure, as in fig_pr_main.jl
@@ -79,15 +89,15 @@ const TOL = 1e-12                  # slack for the comparisons with thresholds
 
 # ---- loading -----------------------------------------------------------
 # (structure, degree, n, rank) => method => (prec, rec, signal, prec_mean,
-# rec_mean, nempty), with prec and rec the medians; method order and labels as
-# in the CSV
+# rec_mean, nempty, nfit), with prec and rec the medians; method order and
+# labels as in the CSV
 function load_table(file)
   lines = readlines(file)
   header = split(lines[1], ",")
   col(name) = findfirst(==(name), header)
   ci = (s=col("structure"), d=col("degree"), n=col("n"), k=col("rank"), sig=col("signal"),
     m=col("method"), lab=col("label"), p=col("precision_median"), r=col("recall_median"),
-    pm=col("precision"), rm=col("recall"), e=col("n_empty"))
+    pm=col("precision"), rm=col("recall"), e=col("n_empty"), nf=col("n_fits"))
   any(isnothing, values(ci)) && error("unexpected columns in $file")
   table = Dict{Tuple{String,Float64,Int,Int},Dict{String,NamedTuple}}()
   methods = String[]
@@ -104,7 +114,7 @@ function load_table(file)
     get!(table, key, Dict{String,NamedTuple}())[m] =
       (prec=parse(Float64, f[ci.p]), rec=parse(Float64, f[ci.r]), signal=parse(Float64, f[ci.sig]),
         prec_mean=parse(Float64, f[ci.pm]), rec_mean=parse(Float64, f[ci.rm]),
-        nempty=parse(Int, f[ci.e]))
+        nempty=parse(Int, f[ci.e]), nfit=parse(Int, f[ci.nf]))
   end
   return table, methods, labels
 end
@@ -115,6 +125,8 @@ cond_str(c) = @sprintf("%s ⟨d⟩=%g n=%d (2^%d p) r*-rank %d", c[1], c[2], c[3
   round(Int, log2(c[3] / P)), c[4])
 gt(a, b) = !isnan(a) && !isnan(b) && a > b
 extrema_or_nan(v) = isempty(v) ? (NaN, NaN) : extrema(v)
+ngt(x) = x.nfit - x.nempty         # ground truths with edges behind a median precision
+pr_str(x) = fmt(x.prec) * "/" * fmt(x.rec)
 
 function section(title)
   println()
@@ -131,26 +143,33 @@ function paper_numbers(; file=IN_CSV)
   # ---- PCSS (γ_q) against PCSS (EBIC) ----
   section("PCSS (γ_q) against PCSS (EBIC)")
   agree = 0
-  more = Tuple{Any,Float64,Float64}[]
+  dis = Tuple{String,Float64,Int,Int}[]       # conditions where the two do not agree
   for c in conds
     q, e = table[c][GQ], table[c][GE]
     prec_ok = (isnan(q.prec) && isnan(e.prec)) ||
               (!isnan(q.prec) && !isnan(e.prec) && abs(e.prec - q.prec) ≤ AGREE_PREC + TOL)
     rec_ok = abs(e.rec - q.rec) ≤ AGREE_REC + TOL
-    agree += prec_ok && rec_ok
-    e.rec - q.rec ≥ MORE_REC - TOL && push!(more, (c, e.rec - q.rec, q.prec - e.prec))
+    prec_ok && rec_ok ? (agree += 1) : push!(dis, c)
   end
   @printf("median recalls within %.2f and median precisions within %.2f: %d of %d conditions\n",
     AGREE_REC, AGREE_PREC, agree, length(conds))
-  degs = sort(unique(c[2] for (c, _, _) in more))
-  lo, hi = extrema_or_nan([dr for (_, dr, _) in more])
-  drop = filter(!isnan, [dp for (_, _, dp) in more])
-  @printf("PCSS (EBIC) recall higher by at least %.2f: %d conditions, at ⟨d⟩ ∈ %s\n",
-    MORE_REC, length(more), string(degs))
-  @printf("  by %s to %s, with a median precision lower by at most %s\n",
-    fmt(lo), fmt(hi), fmt(isempty(drop) ? NaN : max(0.0, maximum(drop))))
-  for (c, dr, dp) in more
-    @printf("    %-44s recall +%s  precision %s\n", cond_str(c), fmt(dr), fmt(-dp))
+  higher_rec = [c for c in dis if table[c][GQ].rec > table[c][GE].rec + TOL]
+  none = [c for c in dis if isnan(table[c][GQ].prec) && !isnan(table[c][GE].prec)]
+  both = [c for c in dis if !isnan(table[c][GQ].prec) && !isnan(table[c][GE].prec)]
+  lower_prec = [c for c in both if table[c][GQ].prec < table[c][GE].prec - TOL]
+  @printf("in the other %d conditions:\n", length(dis))
+  @printf("  median recall of PCSS (γ_q) at most that of PCSS (EBIC) in %d\n",
+    length(dis) - length(higher_rec))
+  @printf("  PCSS (γ_q) with no edge and PCSS (EBIC) with edges in %d\n", length(none))
+  @printf("  both with edges in %d, and PCSS (γ_q) with the lower median precision in %d\n",
+    length(both), length(lower_prec))
+  for (title, cs) in (("PCSS (γ_q) with the higher median recall", higher_rec),
+    ("PCSS (γ_q) with the lower median precision", lower_prec))
+    isempty(cs) && continue
+    println("  ", title, " (precision/recall, PCSS (γ_q) then PCSS (EBIC)):")
+    for c in cs
+      @printf("    %-44s %s   %s\n", cond_str(c), pr_str(table[c][GQ]), pr_str(table[c][GE]))
+    end
   end
 
   # ---- where PCSS (γ_q) recovers part of the support ----
@@ -189,27 +208,34 @@ function paper_numbers(; file=IN_CSV)
       count(x -> !isnan(x) && x < NONCONVEX_PREC, p))
   end
 
-  # ---- the precision and recall figures ----
-  section("Precision and recall figures (fig_pr_main.jl)")
-  shown = [c for c in conds if haskey(ANCHORS, c[2]) &&
-           (c[4] == ANCHORS[c[2]].rank || c[3] == ANCHORS[c[2]].n)]
-  @printf("%d points (sample-size and magnitude slices of both figures)\n", length(shown))
-  for m in (GQ, GE, NR_MB)
-    v = sort([(table[c][m].prec, c) for c in shown if !isnan(table[c][m].prec)])
-    print("  lowest median precisions of ", labels[m], ":")
-    for (x, c) in v[1:min(3, length(v))]
-      print("  ", fmt(x), " (", cond_str(c), ")")
+  # ---- the precision and recall figures, one per mean degree ----
+  for d in sort(collect(keys(ANCHORS)))
+    a = ANCHORS[d]
+    section("Precision and recall figure for ⟨d⟩ = $(d) (fig_pr_main.jl)")
+    shown = [c for c in conds if c[2] == d && (c[4] == a.rank || c[3] == a.n)]
+    @printf("%d points (r*-rank %d over n, and n = %d over r*)\n", length(shown), a.rank, a.n)
+    for m in (GQ, GE, NR_MB)
+      v = sort([(table[c][m].prec, c) for c in shown if !isnan(table[c][m].prec)])
+      vf = [(x, c) for (x, c) in v if ngt(table[c][m]) ≥ PREC_MIN_GT]
+      println("  ", labels[m], ":")
+      for (title, w) in (("lowest median precisions, all points:   ", v),
+        ("lowest median precisions, filled points:", vf))
+        print("    ", title)
+        for (x, c) in w[1:min(3, length(w))]
+          @printf("  %s [%d of %d] (%s)", fmt(x), ngt(table[c][m]), table[c][m].nfit, cond_str(c))
+        end
+        println()
+      end
     end
-    println()
-  end
-  for q in (GQ, GE)
-    pts = [c for c in shown if table[c][q].rec > ACTIVE + TOL && gt(table[c][MCP].rec, table[c][q].rec)]
-    mlo, mhi = extrema_or_nan([table[c][MCP].prec for c in pts])
-    qmin = isempty(pts) ? NaN : minimum(table[c][q].prec for c in pts)
-    @printf("  MCP recall above that of %s (whose recall exceeds %.2f): %d points,\n",
-      labels[q], ACTIVE, length(pts))
-    @printf("    MCP precision from %s to %s, %s precision at least %s\n",
-      fmt(mlo), fmt(mhi), labels[q], fmt(qmin))
+    for q in (GQ, GE)
+      pts = [c for c in shown if table[c][q].rec > ACTIVE + TOL && gt(table[c][MCP].rec, table[c][q].rec)]
+      mlo, mhi = extrema_or_nan([table[c][MCP].prec for c in pts])
+      qmin = isempty(pts) ? NaN : minimum(table[c][q].prec for c in pts)
+      @printf("  MCP recall above that of %s (whose recall exceeds %.2f): %d points,\n",
+        labels[q], ACTIVE, length(pts))
+      @printf("    MCP precision from %s to %s, %s precision at least %s\n",
+        fmt(mlo), fmt(mhi), labels[q], fmt(qmin))
+    end
   end
 
   # ---- the overview figures ----
@@ -231,6 +257,45 @@ function paper_numbers(; file=IN_CSV)
         print(lpad(x === nothing ? "n/a" : fmt(x.prec) * "/" * fmt(x.rec)[1:min(end, 5)], 15))
       end
       println()
+    end
+  end
+
+  # ---- the appendix paragraph on the figures of the other models ----
+  section("Appendix: figures of the other models (median precision/median recall)")
+  println("⟨d⟩ = 2, r* = r_max, n = p: recall and precision of the estimators tuned by EBIC")
+  for s in ("er", "torus")
+    c = (s, 2.0, P, 5)
+    haskey(table, c) || continue
+    xs = [table[c][m] for m in APPX_EBIC_METHODS if haskey(table[c], m)]
+    ps = filter(!isnan, [x.prec for x in xs])
+    @printf("  %-6s lowest median recall %s, highest median precision %s\n", s,
+      fmt(minimum(x.rec for x in xs)), fmt(isempty(ps) ? NaN : maximum(ps)))
+    for m in APPX_EBIC_METHODS
+      haskey(table[c], m) && @printf("    %-14s %s\n", labels[m], pr_str(table[c][m]))
+    end
+  end
+  println("⟨d⟩ = 2, n = 2^-2 p: SCAD and MCP where PCSS (γ_q) estimates no edge")
+  for m in (SCAD, MCP)
+    cs = [c for c in conds if c[2] == 2.0 && c[3] == P ÷ 4 && isnan(table[c][GQ].prec) &&
+                              !isnan(table[c][m].prec)]
+    @printf("  %-6s with edges in %d conditions, with a median precision above %.2f in %d\n",
+      labels[m], length(cs), APPX_PREC, count(c -> table[c][m].prec > APPX_PREC + TOL, cs))
+  end
+  println("⟨d⟩ = 2, r*-rank 4: SCAD over n")
+  for s in ("er", "torus")
+    cs = sort([c for c in conds if c[1] == s && c[2] == 2.0 && c[4] == 4], by=c -> c[3])
+    print("  ", rpad(s, 6))
+    for c in cs
+      print("  2^", round(Int, log2(c[3] / P)), " ", pr_str(table[c][SCAD]))
+    end
+    println()
+  end
+  c = ("torus", 17.5, 4P, 5)
+  if haskey(table, c)
+    println("torus, ⟨d⟩ = 17.5, r* = r_max, n = 2^2 p")
+    for m in methods
+      m == GQ_D2 && continue
+      haskey(table[c], m) && @printf("  %-14s %s\n", labels[m], pr_str(table[c][m]))
     end
   end
 
