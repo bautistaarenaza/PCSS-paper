@@ -3,10 +3,12 @@
 # from pr_table.csv (written by pr_table.jl).
 #
 # Every summary is a median over the ground truths of one condition, as in
-# pr_table.csv.  A condition is a (model, mean degree ⟨d⟩, magnitude r*, sample
-# size n), so there are 3 · 2 · 5 · 8 = 240.  PCGLASSO is fit only for n ≥ p,
-# and is left out of the comparisons where it has no fit.  A median precision
-# is missing (NaN) when the estimator returned no edge for any ground truth.
+# pr_table.csv, except in the comparison of d̄ = 1 and d̄ = 2 (last section),
+# which, as the γ_q appendix, uses the means and the number of estimates without
+# edges.  A condition is a (model, mean degree ⟨d⟩, magnitude r*, sample size n),
+# so there are 3 · 2 · 5 · 8 = 240.  PCGLASSO is fit only for n ≥ p, and is left
+# out of the comparisons where it has no fit.  A median precision is missing
+# (NaN) when the estimator returned no edge for any ground truth.
 #
 # Definitions:
 #   * The two choices of hyperparameter of PCSS agree in a condition when their
@@ -25,9 +27,15 @@
 #     degree, the sample sizes at one magnitude and the magnitudes at one sample
 #     size (ANCHORS).  The comparison with MCP there is restricted to the points
 #     at which PCSS recovers part of the support.
+#   * PCSS (γ_q) with d̄ = 1 and with d̄ = 2 agree in a condition when they have
+#     the same number of estimates without edges, and their mean precisions and
+#     mean recalls differ by at most DBAR_AGREE.  Two missing precisions count
+#     as equal.  Where they do not agree, d̄ = 1 gives fewer estimated edges when
+#     it has more estimates without edges or a lower mean recall.
 #
 # Prints each quantity, then the medians of the conditions of the overview
-# figures (fig_overview.jl), which the text quotes.
+# figures (fig_overview.jl), which the text quotes, and finally the comparison
+# of d̄ = 1 and d̄ = 2.
 #
 # Usage:
 #   julia paper_numbers.jl
@@ -44,6 +52,7 @@ const P = 256
 
 const GQ = "PCSS_q05_n4"            # PCSS (γ_q)
 const GE = "PCSS_eBIC_n4"           # PCSS (EBIC)
+const GQ_D2 = "PCSS_q05_n4_d2"      # PCSS (γ_q) with d̄ = 2
 const NR_MB = "NR_OR_a05_unit"
 const NR_EBIC = "NR_OR_eBIC"
 const MCP = "MCP_EBIC_lla"
@@ -56,6 +65,7 @@ const MORE_REC = 0.05              # "recovers more" by PCSS (EBIC)
 const ACTIVE = 0.01
 const NR_EBIC_PREC = 0.5
 const NONCONVEX_PREC = 0.9
+const DBAR_AGREE = 0.01            # agreement of d̄ = 1 and d̄ = 2
 
 # rank k of r* = (k/5) r_max and n of the two slices of each precision and
 # recall figure, as in fig_pr_main.jl
@@ -68,14 +78,16 @@ const OVERVIEWS = [("er", 17.5, 5),
 const TOL = 1e-12                  # slack for the comparisons with thresholds
 
 # ---- loading -----------------------------------------------------------
-# (structure, degree, n, rank) => method => (prec, rec, signal); method order
-# and labels as in the CSV
+# (structure, degree, n, rank) => method => (prec, rec, signal, prec_mean,
+# rec_mean, nempty), with prec and rec the medians; method order and labels as
+# in the CSV
 function load_table(file)
   lines = readlines(file)
   header = split(lines[1], ",")
   col(name) = findfirst(==(name), header)
   ci = (s=col("structure"), d=col("degree"), n=col("n"), k=col("rank"), sig=col("signal"),
-    m=col("method"), lab=col("label"), p=col("precision_median"), r=col("recall_median"))
+    m=col("method"), lab=col("label"), p=col("precision_median"), r=col("recall_median"),
+    pm=col("precision"), rm=col("recall"), e=col("n_empty"))
   any(isnothing, values(ci)) && error("unexpected columns in $file")
   table = Dict{Tuple{String,Float64,Int,Int},Dict{String,NamedTuple}}()
   methods = String[]
@@ -90,7 +102,9 @@ function load_table(file)
     end
     key = (String(f[ci.s]), parse(Float64, f[ci.d]), parse(Int, f[ci.n]), parse(Int, f[ci.k]))
     get!(table, key, Dict{String,NamedTuple}())[m] =
-      (prec=parse(Float64, f[ci.p]), rec=parse(Float64, f[ci.r]), signal=parse(Float64, f[ci.sig]))
+      (prec=parse(Float64, f[ci.p]), rec=parse(Float64, f[ci.r]), signal=parse(Float64, f[ci.sig]),
+        prec_mean=parse(Float64, f[ci.pm]), rec_mean=parse(Float64, f[ci.rm]),
+        nempty=parse(Int, f[ci.e]))
   end
   return table, methods, labels
 end
@@ -150,7 +164,7 @@ function paper_numbers(; file=IN_CSV)
   println("conditions in which an estimator has both a higher median precision and a higher")
   println("median recall than PCSS (γ_q):")
   for m in methods
-    m in (GQ, GE) && continue
+    m in (GQ, GE, GQ_D2) && continue
     dom = [c for c in active if haskey(table[c], m) &&
            gt(table[c][m].prec, table[c][GQ].prec) && gt(table[c][m].rec, table[c][GQ].rec)]
     @printf("  %-14s %d\n", labels[m], length(dom))
@@ -210,12 +224,45 @@ function paper_numbers(; file=IN_CSV)
     end
     println()
     for m in methods
+      m == GQ_D2 && continue
       @printf("  %-14s", labels[m])
       for c in cs
         x = get(table[c], m, nothing)
         print(lpad(x === nothing ? "n/a" : fmt(x.prec) * "/" * fmt(x.rec)[1:min(end, 5)], 15))
       end
       println()
+    end
+  end
+
+  # ---- d̄ = 1 against d̄ = 2 (γ_q appendix) ----
+  section("PCSS (γ_q): d̄ = 1 against d̄ = 2 (γ_q appendix)")
+  cd = [c for c in conds if haskey(table[c], GQ_D2)]
+  if isempty(cd)
+    println("no $(GQ_D2) rows in $file: run run_methods.jl with :pcss_d2, then pr_table.jl")
+  else
+    same = 0
+    differ = Tuple{Any,NamedTuple,NamedTuple}[]
+    for c in cd
+      a, b = table[c][GQ], table[c][GQ_D2]
+      prec_ok = (isnan(a.prec_mean) && isnan(b.prec_mean)) ||
+                (!isnan(a.prec_mean) && !isnan(b.prec_mean) &&
+                 abs(a.prec_mean - b.prec_mean) ≤ DBAR_AGREE + TOL)
+      rec_ok = abs(a.rec_mean - b.rec_mean) ≤ DBAR_AGREE + TOL
+      if a.nempty == b.nempty && prec_ok && rec_ok
+        same += 1
+      else
+        push!(differ, (c, a, b))
+      end
+    end
+    fewer = count(t -> t[2].nempty > t[3].nempty || t[2].rec_mean < t[3].rec_mean, differ)
+    @printf("same number of estimates without edges, and mean precisions and recalls within %.2f: %d of %d conditions\n",
+      DBAR_AGREE, same, length(cd))
+    @printf("of the remaining %d, d̄ = 1 has more estimates without edges or a lower mean recall in %d\n",
+      length(differ), fewer)
+    println("  remaining conditions (each pair: d̄ = 1 / d̄ = 2):")
+    for (c, a, b) in differ
+      @printf("    %-44s without edges %2d/%-2d  precision %s/%s  recall %s/%s\n", cond_str(c),
+        a.nempty, b.nempty, fmt(a.prec_mean), fmt(b.prec_mean), fmt(a.rec_mean), fmt(b.rec_mean))
     end
   end
   return nothing

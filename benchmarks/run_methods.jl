@@ -10,6 +10,8 @@
 #   :nr_or        nodewise regression, OR rule, MB penalty   [NR_OR_a<100α>_unit]
 #   :nr_or_ebic   nodewise regression, OR rule, EBIC         [NR_OR_eBIC]
 #   :pcss         PCSS, γ = γ_q(m̄, d̄)                       [PCSS_q<100q>_n<n_path>]
+#   :pcss_d2      PCSS, γ = γ_q(m̄, 2), for the comparison     [PCSS_q<100q>_n<n_path>_d2]
+#                 of d̄ = 1 and d̄ = 2 in the γ_q appendix
 #   :pcss_ebic    PCSS, γ by EBIC                            [PCSS_eBIC_n<n_path>]
 # A new method is a `fit` adapter (X, n, p, utri) -> NamedTuple plus a `fields`
 # schema.
@@ -45,7 +47,7 @@ const EST_DIR = joinpath(@__DIR__, "estimations")
 const RUN_STRUCTURES = ["torus", "er", "pa"]
 const RUN_DIMS = [256]
 
-using PCSS
+using PartialCorrelationSpikeSlab
 
 # GLASSO
 const GLASSO_γ_EBIC = 0.5
@@ -238,7 +240,7 @@ const GLASSO_ATTRS = Dict{String,Any}("method" => "GLASSO", "criterion" => "ebic
 const PCSS_NPATH = 4             # stages of the continuation path
 const PCSS_Q = 0.05              # level q of γ_q(m̄, d̄)
 const PCSS_MBAR = 5
-const PCSS_DBAR = 1
+const PCSS_DBAR = 1              # d̄ of :pcss and :pcss_ebic (:pcss_d2 uses 2)
 const PCSS_GAMMA_NREPS = 50_000  # Monte Carlo replicates for γ_q(m̄, d̄)
 const PCSS_GAMMA_SEED = 0x6A11
 const PCSS_EBIC_NPATH = 4
@@ -248,24 +250,26 @@ const PCSS_EBIC_K = 25           # grid size
 const PCSS_EBIC_SPAN = 8.0       # grid from anchor/span to anchor·span
 
 # γ_q(m̄, d̄) depends on the data only through (n, p).  It is computed once per
-# (n, p, q) with a fixed seed and shared by all replicates and both variants.
-const _GAMMA_Q = Dict{Tuple{Int,Int,Float64},Float64}()
+# (n, p, q, d̄) with a fixed seed and shared by all replicates and all variants.
+const _GAMMA_Q = Dict{Tuple{Int,Int,Float64,Int},Float64}()
 const _GAMMA_Q_LOCK = ReentrantLock()
 
-function cached_gamma_q(n::Int, p::Int, q::Float64)
+function cached_gamma_q(n::Int, p::Int, q::Float64; dbar::Int=PCSS_DBAR)
   lock(_GAMMA_Q_LOCK) do
-    get!(_GAMMA_Q, (n, p, q)) do
-      PCSS.γ_q(n, p; q=q, m̄=PCSS_MBAR, d̄=PCSS_DBAR, nreps=PCSS_GAMMA_NREPS,
+    get!(_GAMMA_Q, (n, p, q, dbar)) do
+      PartialCorrelationSpikeSlab.γ_q(n, p; q=q, m̄=PCSS_MBAR, d̄=dbar, nreps=PCSS_GAMMA_NREPS,
         rng=Xoshiro(PCSS_GAMMA_SEED))
     end
   end
 end
 
-const PCSS_CALIB_ATTRS = Dict{String,Any}("mbar" => PCSS_MBAR, "dbar" => PCSS_DBAR,
+pcss_calib_attrs(dbar::Int) = Dict{String,Any}("mbar" => PCSS_MBAR, "dbar" => dbar,
   "gamma_nreps" => PCSS_GAMMA_NREPS, "gamma_seed" => Int(PCSS_GAMMA_SEED))
+const PCSS_CALIB_ATTRS = pcss_calib_attrs(PCSS_DBAR)
 
-function fit_pcss(X, n, p, utri; n_path::Int=PCSS_NPATH, q::Float64=PCSS_Q)
-  fit = pcss_fit(; X=X, γ=cached_gamma_q(n, p, q), n_path=n_path)
+function fit_pcss(X, n, p, utri; n_path::Int=PCSS_NPATH, q::Float64=PCSS_Q,
+  dbar::Int=PCSS_DBAR)
+  fit = pcss_fit(; X=X, γ=cached_gamma_q(n, p, q; dbar=dbar), n_path=n_path)
   R = [fit.R[i, j] for (i, j) in utri]
   return (lambda=fit.lambda, R=R, eta=fit.eta, gamma=fit.gamma)
 end
@@ -491,6 +495,10 @@ const METHODS = Dict{Symbol,Method}(
     merge(Dict{String,Any}("method" => "PCSS", "criterion" => "gamma_q",
         "n_path" => PCSS_NPATH, "q" => PCSS_Q), PCSS_CALIB_ATTRS),
     fit_pcss),
+  :pcss_d2 => Method(@sprintf("PCSS_q%02d_n%d_d2", round(Int, 100 * PCSS_Q), PCSS_NPATH), PCSS_FIELDS,
+    merge(Dict{String,Any}("method" => "PCSS", "criterion" => "gamma_q",
+        "n_path" => PCSS_NPATH, "q" => PCSS_Q), pcss_calib_attrs(2)),
+    (X, n, p, utri) -> fit_pcss(X, n, p, utri; dbar=2)),
   :pcss_ebic => Method("PCSS_eBIC_n$(PCSS_EBIC_NPATH)", PCSS_FIELDS,
     merge(Dict{String,Any}("method" => "PCSS", "criterion" => "ebic",
         "n_path" => PCSS_EBIC_NPATH, "gamma_ebic" => PCSS_γ_EBIC,
@@ -499,7 +507,7 @@ const METHODS = Dict{Symbol,Method}(
     fit_pcss_ebic),
 )
 
-const DEFAULT_METHODS = [:glasso_ebic, :nr_or, :nr_or_ebic, :pcss, :pcss_ebic]
+const DEFAULT_METHODS = [:glasso_ebic, :nr_or, :nr_or_ebic, :pcss, :pcss_d2, :pcss_ebic]
 
 # =====================================================================
 # Storage

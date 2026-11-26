@@ -42,6 +42,8 @@ const STRUCTURE_TITLES = Dict("er" => "Erdős–Rényi", "torus" => "Torus",
   "pa" => "Preferential attachment")
 
 # estimation file PREFIX => label.  The first sets the magnitudes r*.
+# PCSS (d̄ = 2) is used only for the comparison of d̄ = 1 and d̄ = 2 in the γ_q
+# appendix, and is not shown in the figures.
 const METHODS = [
   "PCSS_q05_n4" => "PCSS (γ_q)",
   "PCSS_eBIC_n4" => "PCSS (EBIC)",
@@ -52,6 +54,7 @@ const METHODS = [
   "MCP_EBIC_lla" => "MCP",
   "SCAD_EBIC_lla" => "SCAD",
   "SPACE_EBIC" => "SPACE",
+  "PCSS_q05_n4_d2" => "PCSS (d̄ = 2)",
 ]
 const PCSS_RC_RULE = true          # PCSS edges: |r_ij| > r_c(η̂) (false: r_ij ≠ 0)
 const DEGREE_ATOL = 1e-6           # stored ⟨d⟩ matched to DEGREES within this
