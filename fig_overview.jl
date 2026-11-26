@@ -15,8 +15,9 @@
 # was computed from.
 #
 # Usage:
-#   julia fig_overview.jl
-#   include("fig_overview.jl"); fig_overview(structure="torus", signal=0.0854)
+#   julia fig_overview.jl                    # the main-text figure (Erdős–Rényi, ⟨d⟩ = 17.5, r* = 0.1053)
+#   include("fig_overview.jl"); fig_overview(structure="torus", degree=2.0, signal=0.2253)
+# The six overview figures of the paper are produced by `julia make_figures.jl overview`.
 # =====================================================================
 
 import Pkg
@@ -31,9 +32,9 @@ const OUT_DIR = joinpath(@__DIR__, "figs")
 const OUT_STEM = "overview"        # figs/overview_<structure>_d<degree>_r<r*>.pdf
 
 const P = 256
-const STRUCTURE = "torus"
+const STRUCTURE = "er"
 const DEGREE = 17.5                # mean degree ⟨d⟩ (nearest stored value is used)
-const SIGNAL = 0.106791              # magnitude r* (nearest stored value is used)
+const SIGNAL = 0.1053              # magnitude r* (nearest stored value is used)
 const N_RANGE = 2 .^ (5, 12)        # smallest and largest n shown
 
 # estimation file PREFIX => legend label
@@ -215,7 +216,7 @@ function draw_curve!(ax, x, y, lo, hi, color, marker; hollow=falses(length(x)))
 end
 
 # --- main --------------------------------------------------------------
-# 17.5 -> "17p5", 0.1068 -> "0p1068"
+# 17.5 -> "17p5", 0.1053 -> "0p1053"
 fname_num(x) = replace(string(isinteger(x) ? Int(x) : x), "." => "p")
 
 function fig_overview(; structure=STRUCTURE, degree=DEGREE, signal=SIGNAL, n_range=N_RANGE,
