@@ -42,6 +42,7 @@ using FastLapackInterface: HermitianEigenWs
 const DATA_DIR = joinpath(@__DIR__, "data")
 const TRUTHS_DIR = joinpath(@__DIR__, "truths")
 const EST_DIR = joinpath(@__DIR__, "estimations")
+const EST_DEFLATE = 4            # gzip level of the stored matrices, as in gen_data.jl
 
 # default banks (`nothing` = no restriction)
 const RUN_STRUCTURES = ["torus", "er", "pa"]
@@ -696,8 +697,13 @@ function run_methods(; methods=DEFAULT_METHODS, dims=RUN_DIMS, structures=RUN_ST
             print_method_line(reg.prefix, prec, rec; nfail=nfail, stale=stale, seconds=seconds)
 
             grp = create_group(eout, eg)
-            for (name, _) in reg.fields
-              grp[String(name)] = store[name]
+            for (name, kind) in reg.fields
+              x = store[name]
+              if kind === :scalar
+                grp[String(name)] = x
+              else
+                grp[String(name), chunk=size(x), shuffle=true, deflate=EST_DEFLATE] = x
+              end
             end
             b = attributes(grp)
             for key in ("structure", "p", "degree", "signal", "n", "m_edges", "M", "truth_group")
