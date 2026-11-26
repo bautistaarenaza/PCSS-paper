@@ -6,7 +6,7 @@
 #   sbatch run_methods.sbatch                       # full run: run_methods()
 #   sbatch run_methods.sbatch 'run_methods(methods=[:pcss])'   # any Julia call
 # Options given to sbatch override the #SBATCH lines below, e.g. a test run:
-#   sbatch --partition=short --time=00:30:00 run_methods.sbatch \
+#   sbatch --partition=<partition> --time=00:30:00 run_methods.sbatch \
 #     'run_methods(methods=[:pcss], est_dir="estimations_test/")'
 #
 # Settings (methods, structures, p) are constants in run_methods.jl.  Groups
@@ -21,7 +21,7 @@
 # The logs/ folder must exist before submitting (Slurm does not create it).
 # =====================================================================
 #SBATCH --job-name=run_methods
-#SBATCH --partition=normal
+#SBATCH --partition=normal         # a partition of our cluster: use one of yours (`sinfo` lists them)
 #SBATCH --time=04:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1

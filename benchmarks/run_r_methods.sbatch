@@ -5,11 +5,10 @@
 # Submit from the folder that contains run_r_methods.R, data/ and truths/.
 # Arguments after the script name go straight to the R script:
 #   sbatch run_r_methods.sbatch              # p = 256, every structure
-#   sbatch run_r_methods.sbatch 64           # only p = 64
-#   sbatch run_r_methods.sbatch 64 torus     # only p = 64, torus
+#   sbatch run_r_methods.sbatch 256 torus    # only p = 256, torus
 #   sbatch run_r_methods.sbatch all          # every p
 # Options given to sbatch override the #SBATCH lines below, e.g. a test run:
-#   sbatch --partition=short --time=00:30:00 run_r_methods.sbatch 64 torus
+#   sbatch --partition=<partition> --time=00:30:00 run_r_methods.sbatch 256 torus
 #
 # Different p write different estimation files, so one job per p can run at
 # the same time.  Never run two jobs on the same p (and structure) at once.
@@ -24,7 +23,7 @@
 # The logs/ folder must exist before submitting (Slurm does not create it).
 # =====================================================================
 #SBATCH --job-name=run_r_methods
-#SBATCH --partition=normal
+#SBATCH --partition=normal         # a partition of our cluster: use one of yours (`sinfo` lists them)
 #SBATCH --time=04:00:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
