@@ -7,10 +7,7 @@
 #
 # Methods (METHODS registry, PREFIX in brackets):
 #   :glasso_ebic  GLASSO, α by EBIC                          [GLASSO_eBIC]
-#   :glasso_aic   GLASSO, α by AIC                           [GLASSO_AIC]
-#   :nr_and       nodewise regression, AND rule, MB penalty  [NR_AND_a<100α>_<σ>]
-#   :nr_or        nodewise regression, OR rule, MB penalty   [NR_OR_a<100α>_<σ>]
-#   :nr_and_ebic  nodewise regression, AND rule, EBIC        [NR_AND_eBIC]
+#   :nr_or        nodewise regression, OR rule, MB penalty   [NR_OR_a<100α>_unit]
 #   :nr_or_ebic   nodewise regression, OR rule, EBIC         [NR_OR_eBIC]
 #   :pcss         PCSS, γ = γ_q(m̄, d̄)                       [PCSS_q<100q>_n<n_path>]
 #   :pcss_ebic    PCSS, γ by EBIC                            [PCSS_eBIC_n<n_path>]
@@ -60,7 +57,6 @@ const GLASSO_MAXITER = 200
 
 # nodewise regression (Meinshausen–Bühlmann)
 const NR_ALPHA = 0.05            # level of the MB penalty
-const NR_SIGMA_MODE = :unit      # noise scale: :unit | :residual
 const NR_CD_MAXITER = 1000
 const NR_CD_TOL = 1e-7
 
@@ -183,8 +179,8 @@ end
   return c
 end
 
-# GLASSO along the α path (largest α first, warm-started), selected by EBIC or AIC
-function glasso_select(S::AbstractMatrix{Float64}, n::Int; criterion::Symbol)
+# GLASSO along the α path (largest α first, warm-started), selected by EBIC
+function glasso_select(S::AbstractMatrix{Float64}, n::Int)
   p = size(S, 1)
   best_score = Inf
   best_Θ = Matrix{Float64}(I, p, p)
@@ -197,7 +193,7 @@ function glasso_select(S::AbstractMatrix{Float64}, n::Int; criterion::Symbol)
     glasso_admm!(Z, U, S, α, buf; max_iter=GLASSO_MAXITER,
       abstol=GLASSO_ABSTOL, reltol=GLASSO_RELTOL)
     edges = nnz_offdiag_upper(Z)
-    pen = criterion === :ebic ? edges * log(n) + 4 * GLASSO_γ_EBIC * edges * log(p) : 2.0 * edges
+    pen = edges * log(n) + 4 * GLASSO_γ_EBIC * edges * log(p)
     score = neg2_loglik(S, Z, n) + pen
     if score ≤ best_score                  # ties: keep the smaller α
       best_score, best_α, best_edges = score, α, edges
@@ -222,9 +218,9 @@ struct Method
 end
 
 # GLASSO on the sample correlation matrix.  λ is returned to the data scale.
-function fit_glasso(X, n, p, utri; criterion::Symbol)
+function fit_glasso(X, n, p, utri)
   S = cor(X)
-  sel = glasso_select(S, n; criterion=criterion)
+  sel = glasso_select(S, n)
   Rmat = precision_to_partialcorr(sel.Θ)
   R = [Rmat[i, j] for (i, j) in utri]
   sd = std.(eachcol(X), corrected=false)
@@ -234,13 +230,9 @@ end
 
 const GLASSO_FIELDS = [(:lambda, :vec_p), (:R, :vec_L),
   (:alpha, :scalar), (:score, :scalar), (:edges, :scalar)]
-function glasso_attrs(crit::Symbol)
-  a = Dict{String,Any}("method" => "GLASSO", "criterion" => String(crit),
-    "n_alpha" => N_ALPHA, "alpha_lo_frac" => ALPHA_LO_FRAC,
-    "glasso_abstol" => GLASSO_ABSTOL, "glasso_reltol" => GLASSO_RELTOL, "glasso_max_iter" => GLASSO_MAXITER)
-  crit === :ebic && (a["gamma_ebic"] = GLASSO_γ_EBIC)
-  return a
-end
+const GLASSO_ATTRS = Dict{String,Any}("method" => "GLASSO", "criterion" => "ebic",
+  "gamma_ebic" => GLASSO_γ_EBIC, "n_alpha" => N_ALPHA, "alpha_lo_frac" => ALPHA_LO_FRAC,
+  "glasso_abstol" => GLASSO_ABSTOL, "glasso_reltol" => GLASSO_RELTOL, "glasso_max_iter" => GLASSO_MAXITER)
 
 # PCSS
 const PCSS_NPATH = 4             # stages of the continuation path
@@ -293,10 +285,9 @@ const PCSS_FIELDS = [(:lambda, :vec_p), (:R, :vec_L),
 # Nodewise regression (Meinshausen & Bühlmann, 2006)
 #
 # Lasso of each standardized column on the others, with penalty
-#     λ_i = (σ̂_i / √n) Φ⁻¹(1 − α / (2p²))
-# for the objective (1/2n)‖·‖² + λ‖β‖₁.  σ̂_i = 1 (:unit), or the residual RMS
-# of the σ̂_i = 1 fit followed by one refit (:residual).  Edges are combined by
-# the AND or OR rule, and R stores the symmetrized coefficients.
+#     λ = Φ⁻¹(1 − α / (2p²)) / √n
+# for the objective (1/2n)‖·‖² + λ‖β‖₁, that is, with noise scale σ̂_i = 1.
+# Edges are combined by the OR rule, and R stores the symmetrized coefficients.
 # =====================================================================
 
 @inline soft(z, λ) = sign(z) * max(abs(z) - λ, 0.0)
@@ -337,8 +328,8 @@ function nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter, tol)
   return β, r
 end
 
-function fit_nodewise(X, n, p, utri; rule::Symbol, α::Float64=NR_ALPHA,
-  sigma_mode::Symbol=NR_SIGMA_MODE, max_iter::Int=NR_CD_MAXITER, tol::Float64=NR_CD_TOL)
+function fit_nodewise(X, n, p, utri; α::Float64=NR_ALPHA,
+  max_iter::Int=NR_CD_MAXITER, tol::Float64=NR_CD_TOL)
   Xs = standardize_cols(X)
   z = norminvcdf(1 - α / (2 * p^2))
   B = zeros(p, p)                         # B[a, k]: coefficient of node k for node a
@@ -350,32 +341,25 @@ function fit_nodewise(X, n, p, utri; rule::Symbol, α::Float64=NR_ALPHA,
     @views r .= Xs[:, a]
     λ = z / sqrt(n)
     nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter=max_iter, tol=tol)
-    if sigma_mode === :residual
-      s = count(!iszero, β)
-      σ̂ = sqrt(sum(abs2, r) / max(n - s, 1))
-      λ = σ̂ * z / sqrt(n)
-      nodewise_lasso!(β, r, Xs, a, λ, n, p; max_iter=max_iter, tol=tol)
-    end
     penalty[a] = λ
     @inbounds for k in 1:p
       B[a, k] = β[k]
     end
   end
-  Rutri, edges = nodewise_edges(B, rule, utri)
+  Rutri, edges = nodewise_edges(B, utri)
   return (penalty=penalty, R=Rutri, edges=Float64(edges))
 end
 
-# AND / OR rule on B.  Returns the symmetrized coefficients on the kept edges
+# OR rule on B.  Returns the symmetrized coefficients on the kept edges
 # (L-vector) and the number of kept edges.
-function nodewise_edges(B::AbstractMatrix{Float64}, rule::Symbol, utri)
+function nodewise_edges(B::AbstractMatrix{Float64}, utri)
   p = size(B, 1)
   R = zeros(p, p)
   edges = 0
   @inbounds for j in 2:p, i in 1:j-1
     bij = B[i, j]
     bji = B[j, i]
-    keep = rule === :and ? (bij != 0.0 && bji != 0.0) : (bij != 0.0 || bji != 0.0)
-    if keep
+    if bij != 0.0 || bji != 0.0
       R[i, j] = R[j, i] = (bij + bji) / 2
       edges += 1
     end
@@ -384,16 +368,10 @@ function nodewise_edges(B::AbstractMatrix{Float64}, rule::Symbol, utri)
 end
 
 const NR_FIELDS = [(:penalty, :vec_p), (:R, :vec_L), (:edges, :scalar)]
-nr_attrs(rule) = Dict{String,Any}("method" => "nodewise", "rule" => String(rule),
-  "alpha" => NR_ALPHA, "sigma_mode" => String(NR_SIGMA_MODE), "penalty" => "FSR")
+const NR_ATTRS = Dict{String,Any}("method" => "nodewise", "rule" => "or",
+  "alpha" => NR_ALPHA, "sigma_mode" => "unit", "penalty" => "FSR")
 
 nr_alpha_tag() = @sprintf("%02d", round(Int, 100 * NR_ALPHA))   # 0.05 -> "05"
-
-function nr_sigma_tag()
-  NR_SIGMA_MODE === :unit && return "unit"
-  NR_SIGMA_MODE === :residual && return "res"
-  error("NR_SIGMA_MODE must be :unit or :residual, got $(repr(NR_SIGMA_MODE))")
-end
 
 # =====================================================================
 # Nodewise regression with each node's penalty chosen by EBIC
@@ -454,7 +432,7 @@ function refit_rss(G, a, S::Vector{Int}, n::Int)
   return n * max(1.0 - dot(gS, F \ gS), eps())
 end
 
-function fit_nodewise_ebic(X, n, p, utri; rule::Symbol, γ::Float64=NR_EBIC_GAMMA,
+function fit_nodewise_ebic(X, n, p, utri; γ::Float64=NR_EBIC_GAMMA,
   nλ::Int=NR_EBIC_NLAMBDA, size_mult::Float64=NR_EBIC_SIZE_MULT,
   max_iter::Int=NR_CD_MAXITER, tol::Float64=NR_CD_TOL)
   Xs = standardize_cols(X)
@@ -496,28 +474,19 @@ function fit_nodewise_ebic(X, n, p, utri; rule::Symbol, γ::Float64=NR_EBIC_GAMM
       B[a, k] = βbest[k]
     end
   end
-  Rutri, edges = nodewise_edges(B, rule, utri)
+  Rutri, edges = nodewise_edges(B, utri)
   return (penalty=penalty, R=Rutri, edges=Float64(edges))
 end
 
-nr_ebic_attrs(rule) = Dict{String,Any}("method" => "nodewise", "rule" => String(rule),
+const NR_EBIC_ATTRS = Dict{String,Any}("method" => "nodewise", "rule" => "or",
   "penalty" => "eBIC", "gamma_ebic" => NR_EBIC_GAMMA, "n_lambda" => NR_EBIC_NLAMBDA,
   "lambda_ratio" => NR_EBIC_RATIO, "lambda_ratio_small_n" => NR_EBIC_RATIO_SMALL_N,
   "max_size_mult" => NR_EBIC_SIZE_MULT, "rss" => "refit")
 
 const METHODS = Dict{Symbol,Method}(
-  :glasso_ebic => Method("GLASSO_eBIC", GLASSO_FIELDS, glasso_attrs(:ebic),
-    (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:ebic)),
-  :glasso_aic => Method("GLASSO_AIC", GLASSO_FIELDS, glasso_attrs(:aic),
-    (X, n, p, utri) -> fit_glasso(X, n, p, utri; criterion=:aic)),
-  :nr_and => Method("NR_AND_a$(nr_alpha_tag())_$(nr_sigma_tag())", NR_FIELDS, nr_attrs(:and),
-    (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:and)),
-  :nr_or => Method("NR_OR_a$(nr_alpha_tag())_$(nr_sigma_tag())", NR_FIELDS, nr_attrs(:or),
-    (X, n, p, utri) -> fit_nodewise(X, n, p, utri; rule=:or)),
-  :nr_and_ebic => Method("NR_AND_eBIC", NR_FIELDS, nr_ebic_attrs(:and),
-    (X, n, p, utri) -> fit_nodewise_ebic(X, n, p, utri; rule=:and)),
-  :nr_or_ebic => Method("NR_OR_eBIC", NR_FIELDS, nr_ebic_attrs(:or),
-    (X, n, p, utri) -> fit_nodewise_ebic(X, n, p, utri; rule=:or)),
+  :glasso_ebic => Method("GLASSO_eBIC", GLASSO_FIELDS, GLASSO_ATTRS, fit_glasso),
+  :nr_or => Method("NR_OR_a$(nr_alpha_tag())_unit", NR_FIELDS, NR_ATTRS, fit_nodewise),
+  :nr_or_ebic => Method("NR_OR_eBIC", NR_FIELDS, NR_EBIC_ATTRS, fit_nodewise_ebic),
   :pcss => Method(@sprintf("PCSS_q%02d_n%d", round(Int, 100 * PCSS_Q), PCSS_NPATH), PCSS_FIELDS,
     merge(Dict{String,Any}("method" => "PCSS", "criterion" => "gamma_q",
         "n_path" => PCSS_NPATH, "q" => PCSS_Q), PCSS_CALIB_ATTRS),

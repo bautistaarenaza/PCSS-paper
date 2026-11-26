@@ -8,8 +8,8 @@
 #     n (tr SΘ − logdet Θ) + |E| log n + 4 γ_ebic |E| log p,   γ_ebic = GAMMA_EBIC.
 #
 # Estimators (METHODS):
-#   SCAD_EBIC_lla, MCP_EBIC_lla   GGMncv, with the local linear approximation
-#                                 (USE_LLA).  Every n (GGM_MIN_N_RATIO).
+#   SCAD_EBIC_lla, MCP_EBIC_lla   GGMncv, with the local linear approximation.
+#                                 Every n (GGM_MIN_N_RATIO).
 #   PCGLASSO_EBIC                 pcglassoFast, warm-started along the grid.
 #                                 Only n ≥ p (PCGLASSO_MIN_N_RATIO).
 #   SPACE_EBIC                    space::space.joint with weight = NULL.
@@ -82,8 +82,6 @@ GAMMA_EBIC  <- 0.5
 # --- GGMncv (SCAD, MCP) ---
 # 0 = every n, 1 = only n ≥ p
 GGM_MIN_N_RATIO  <- 0
-USE_LLA         <- TRUE    # FALSE: one-step estimator from INITIAL
-INITIAL          <- "ledoit_wolf"  # "ledoit_wolf" | "glasso" | "diagonal" (one-step only)
 N_LAMBDA         <- 50L
 LAMBDA_MIN_RATIO <- 0.01
 GGMNCV_MAXIT     <- 100L    # LLA iterations per λ
@@ -111,10 +109,6 @@ SPACE_LAM_HI_FRAC    <- 5.0
 SPACE_PATH_ALPHA_REF <- 0.1
 
 # ---- helpers ---------------------------------------------------------
-stopifnot(INITIAL %in% c("ledoit_wolf", "glasso", "diagonal"))
-if (INITIAL == "glasso" && !requireNamespace("glassoFast", quietly = TRUE))
-  stop("INITIAL='glasso' needs the glassoFast package (it ships with GGMncv).")
-
 file_dim       <- function(f) as.integer(sub("^p_(\\d+)_.*$", "\\1", f))
 file_structure <- function(f) sub("^p_\\d+_(.+)\\.h5$", "\\1", f)
 
@@ -129,12 +123,6 @@ theta_to_pcor <- function(Theta) {
 # columns with mean 0 and unit variance (the scale of the space.joint examples)
 standardize_unit <- function(X) {
   apply(X, 2, function(x) { x <- x - mean(x); s <- sd(x); if (s > 0) x / s else x })
-}
-
-compute_initial <- function(Xm, Rc, n, p) {
-  if (INITIAL == "ledoit_wolf") GGMncv::ledoit_wolf(Xm)
-  else if (INITIAL == "glasso") glassoFast::glassoFast(S = Rc, rho = sqrt(log(p) / n))$wi
-  else diag(nrow = p)
 }
 
 # EBIC of Θ, with the p diagonal entries counted (a constant).  Inf if Θ is not PD.
@@ -170,17 +158,17 @@ print_pr <- function(pref, prec, rec, tag)
 # Method registry
 # =====================================================================
 make_ggmncv_method <- function(prefix, penalty, ic) {
-  list(prefix = prefix, tagged = TRUE, min_n_ratio = GGM_MIN_N_RATIO,
+  list(prefix = prefix, min_n_ratio = GGM_MIN_N_RATIO,
     scalar_fields = c("lambda_sel", "gamma", "edges", "stop", "n_lambda_fit"),
     attrs = list(method = "ggmncv", penalty = penalty, ic = ic,
-                 ebic_gamma = GAMMA_EBIC, initial = INITIAL, lla = USE_LLA,
+                 ebic_gamma = GAMMA_EBIC, lla = TRUE,
                  maxit = GGMNCV_MAXIT, thr = GGMNCV_THR, patience = GGM_PATIENCE,
                  stop_codes = "1 patience, 2 end of grid, 3 GGMncv error"),
     fit = function(Xm, n, p, ut) {
       Rc  <- cor(Xm)
       # With LLA, GGMncv ignores `initial`, but without one it computes
       # solve(Rc), which fails when Rc is singular, so the identity is passed.
-      init <- if (USE_LLA) diag(p) else compute_initial(Xm, Rc, n, p)
+      init <- diag(p)
       # GGMncv's grid, one λ at a time from the sparse end.  Each λ is fit
       # independently, so stopping early only skips the slow dense end.
       lmax <- max(abs(Rc - diag(p)))
@@ -193,7 +181,7 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
         f <- tryCatch(
           GGMncv::ggmncv(R = Rc, n = n, penalty = penalty, ic = ic, gamma = NULL,
                          ebic_gamma = GAMMA_EBIC, initial = init, lambda = lam,
-                         LLA = USE_LLA, maxit = GGMNCV_MAXIT, thr = GGMNCV_THR,
+                         LLA = TRUE, maxit = GGMNCV_MAXIT, thr = GGMNCV_THR,
                          select = "lambda", store = FALSE, progress = FALSE),
           error = function(e) NULL)
         if (is.null(f)) { stop_code <- 3L; break }
@@ -219,7 +207,7 @@ make_ggmncv_method <- function(prefix, penalty, ic) {
 }
 
 make_pcglasso_method <- function(prefix) {
-  list(prefix = prefix, tagged = FALSE, min_n_ratio = PCGLASSO_MIN_N_RATIO,
+  list(prefix = prefix, min_n_ratio = PCGLASSO_MIN_N_RATIO,
     scalar_fields = c("lambda_sel", "alpha", "edges"),
     attrs = list(method = "pcglassoFast", ic = "ebic", ebic_gamma = GAMMA_EBIC,
                  path = "warm", patience = PCG_PATIENCE),
@@ -261,7 +249,7 @@ make_pcglasso_method <- function(prefix) {
 
 # SPACE (space.joint returns the partial correlations as ParCor)
 make_space_ebic_method <- function() {
-  list(prefix = "SPACE_EBIC", tagged = FALSE, min_n_ratio = SPACE_MIN_N_RATIO,
+  list(prefix = "SPACE_EBIC", min_n_ratio = SPACE_MIN_N_RATIO,
     scalar_fields = c("lambda_sel", "edges"),
     attrs = list(method = "space", selection = "ebic", ebic_gamma = GAMMA_EBIC,
                  weight = "NULL", iter = SPACE_ITER),
@@ -294,8 +282,8 @@ make_space_ebic_method <- function() {
 
 # every entry ends with a comma, and the final NULL is dropped by Filter
 METHODS <- Filter(Negate(is.null), list(
-  make_ggmncv_method("SCAD_EBIC", "scad", "ebic"),
-  make_ggmncv_method("MCP_EBIC",  "mcp",  "ebic"),
+  make_ggmncv_method("SCAD_EBIC_lla", "scad", "ebic"),
+  make_ggmncv_method("MCP_EBIC_lla",  "mcp",  "ebic"),
   make_pcglasso_method("PCGLASSO_EBIC"),
   make_space_ebic_method(),
   NULL
@@ -308,9 +296,7 @@ run_r_methods <- function(dims = DEFAULT_DIMS, structure = NULL, degrees = DEFAU
                           data_dir = DATA_DIR, truths_dir = TRUTHS_DIR, est_dir = EST_DIR,
                           methods = METHODS, overwrite = OVERWRITE) {
   dir.create(est_dir, showWarnings = FALSE, recursive = TRUE)
-  tag <- if (USE_LLA) "lla" else gsub("_", "", INITIAL)   # suffix of the GGMncv prefixes
-  eff_prefix <- vapply(methods, function(m)
-    if (isTRUE(m$tagged)) paste0(m$prefix, "_", tag) else m$prefix, "")
+  eff_prefix <- vapply(methods, function(m) m$prefix, "")
   group_min_ratio <- min(vapply(methods, function(m) m$min_n_ratio, numeric(1)))
 
   files <- list.files(data_dir, pattern = "^p_\\d+_.*\\.h5$")
@@ -319,8 +305,8 @@ run_r_methods <- function(dims = DEFAULT_DIMS, structure = NULL, degrees = DEFAU
   files <- sort(files)
   if (length(files) == 0L) { cat("no matching data banks in", data_dir, "\n"); return(invisible()) }
 
-  cat(sprintf("run_r_methods · [%s] · initial=%s · γ_eBIC=%g · mc.cores=%d · %s\n",
-              paste(eff_prefix, collapse = ", "), INITIAL, GAMMA_EBIC, MC_CORES,
+  cat(sprintf("run_r_methods · [%s] · γ_eBIC=%g · mc.cores=%d · %s\n",
+              paste(eff_prefix, collapse = ", "), GAMMA_EBIC, MC_CORES,
               format(Sys.time(), "%Y-%m-%d %H:%M:%S")))
   t_start <- Sys.time(); total_fail <- 0L
 
