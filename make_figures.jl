@@ -3,16 +3,14 @@
 # code, and the numbers quoted in the simulations section, in the order of the
 # paper.
 #
-#   step       output                                           script
-#   penalty    figs/penalty.pdf                                 fig_penalty.jl
-#   gamma      figs/gamma_forest_n64_p256_q0.05.pdf             fig_gamma_forest.jl
-#   coupling   figs/coupling_limit_p256.pdf, table of           fig_convergence_condition.jl
-#              thresholds (printed)
-#   truths     figs/truths_d17p5.pdf                            fig_truths.jl
-#   overview   figs/overview_<model>_d<⟨d⟩>_r<r*>.pdf (6)       fig_overview.jl
-#   pr         figs/pr_main_d2.pdf, figs/pr_main_d17p5.pdf      fig_pr_main.jl
-#   table      benchmarks/pr_table.csv                          benchmarks/pr_table.jl
-#   numbers    numbers of the simulations section (printed)     benchmarks/paper_numbers.jl
+#   step        output                                           script
+#   gamma       figs/gamma_forest_n64_p256_q0.05.pdf             fig_gamma_forest.jl
+#   thresholds  table of thresholds (printed)                    tab_thresholds.jl
+#   truths      figs/truths_d17p5.pdf                            fig_truths.jl
+#   overview    figs/overview_<model>_d<⟨d⟩>_r<r*>.pdf (6)       fig_overview.jl
+#   pr          figs/pr_main_d2.pdf, figs/pr_main_d17p5.pdf      fig_pr_main.jl
+#   table       benchmarks/pr_table.csv                          benchmarks/pr_table.jl
+#   numbers     numbers of the simulations section (printed)     benchmarks/paper_numbers.jl
 #
 # `truths` needs benchmarks/truths/, and `overview`, `pr` and `table` also
 # need benchmarks/estimations/.  A step whose input is missing is skipped with
@@ -61,9 +59,8 @@ call(m, f, args...; kw...) =
 has_h5(dir) = isdir(dir) && any(endswith(".h5"), readdir(dir))
 
 const STEPS = [
-  (:penalty, nothing, () -> load("fig_penalty.jl")),
   (:gamma, nothing, () -> call(load("fig_gamma_forest.jl"), :fig_gamma_forest, 64, 256; q=0.05)),
-  (:coupling, nothing, () -> call(load("fig_convergence_condition.jl"), :fig_convergence_condition)),
+  (:thresholds, nothing, () -> call(load("tab_thresholds.jl"), :tab_thresholds)),
   (:truths, [TRUTHS_DIR], () -> call(load("fig_truths.jl"), :fig_truths; degree=17.5)),
   (:overview, [TRUTHS_DIR, EST_DIR], () -> begin
     m = load("fig_overview.jl")
