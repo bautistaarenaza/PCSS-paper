@@ -5,11 +5,11 @@ FastLapackInterface = "29a986be-02c6-4525-aec4-84b980013641"
 HDF5 = "f67ccb44-e63f-5c2f-98bd-6dc0ccc4ba2f"
 LaTeXStrings = "b964fa9f-0449-5b57-a5c2-d3ea65f4040f"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
-PCSS = "fe9a421e-79b4-47eb-be53-c83d1ee52e49"
+PartialCorrelationSpikeSlab = "fe9a421e-79b4-47eb-be53-c83d1ee52e49"
 Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Statistics = "10745b16-79ce-11e8-11f9-7d13ad32a3b2"
 StatsFuns = "4c63d2b9-4356-54db-8cca-17b64c39e42c"
 
 [sources]
-PCSS = {path = "/home/bauti/.julia/dev/PCSS"}
+PartialCorrelationSpikeSlab = {path = "/home/bauti/.julia/dev/PartialCorrelationSpikeSlab"}

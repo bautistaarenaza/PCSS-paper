@@ -27,7 +27,7 @@ Pkg.activate(@__DIR__)
 using Printf, CairoMakie, LaTeXStrings
 import Random
 using Random: AbstractRNG, Xoshiro, randexp
-using PCSS
+using PartialCorrelationSpikeSlab
 
 # ---- configuration ---------------------------------------------------
 const OUT_DIR = joinpath(@__DIR__, "figs")
@@ -47,7 +47,7 @@ const GRID_COLOR = (:black, 0.06)  # as in fig_pr_main.jl
 const GRID_W = 0.4
 
 # ---- common random numbers -------------------------------------------
-# Serves the exponential draws of PCSS.γ_q from a fixed matrix E (m̄max × nreps):
+# Serves the exponential draws of PartialCorrelationSpikeSlab.γ_q from a fixed matrix E (m̄max × nreps):
 # replicate b uses E[1:m̄, b].  Relies on γ_q drawing exactly m̄ values per
 # replicate through randexp, which `common_γ_q` checks.
 mutable struct CommonDraws <: AbstractRNG
@@ -68,7 +68,7 @@ end
 
 function common_γ_q(E, n, p; q, m̄, d̄)
   rng = CommonDraws(E, m̄, 0, 1)
-  γ = PCSS.γ_q(n, p; q=q, m̄=m̄, d̄=d̄, nreps=size(E, 2), rng=rng)
+  γ = PartialCorrelationSpikeSlab.γ_q(n, p; q=q, m̄=m̄, d̄=d̄, nreps=size(E, 2), rng=rng)
   (rng.b, rng.k) == (size(E, 2), m̄) || error("γ_q did not use the draws as expected")
   return γ
 end
