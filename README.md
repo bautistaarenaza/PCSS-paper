@@ -168,8 +168,9 @@ All data are simulated.
 
 - `benchmarks/truths/` (ground truths, about 120 MB) and
   `benchmarks/estimations/` (fits of every estimator, about 350 MB): archived
-  together at TODO-DOI, so that the figures and the numbers can be checked
-  without refitting. `gen_data.jl` also regenerates the ground truths.
+  together at [doi:10.5281/zenodo.24574158](https://doi.org/10.5281/zenodo.24574158)
+  (unzip the archive inside `benchmarks/`), so that the figures and the numbers
+  can be checked without refitting. `gen_data.jl` also regenerates the ground truths.
 - `benchmarks/data/` (samples, about 7 GB): not archived; `gen_data.jl`
   regenerates them from the ground truths.
 - `benchmarks/pr_table.csv`: in this repository.
