@@ -99,7 +99,7 @@ julia make_figures.jl
 This produces every figure, prints Table 1, recomputes `benchmarks/pr_table.csv`
 and prints the numbers quoted in the text. It takes about 4 minutes.
 
-Without them, `julia make_figures.jl` still produces Figure 6, Table 1 and the
+Without them, `julia make_figures.jl` still produces Table 1, Figure 6 and the
 in-text numbers (from the shipped `pr_table.csv`).
 
 ### From scratch
