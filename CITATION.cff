@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this code, please cite it using the metadata from this file."
+type: software
+title: "PCSS-paper: reproduction code for A Partial Correlation Spike-and-Slab Estimator for Sparse Gaussian Graphical Models"
+abstract: >-
+  Scripts that generate the ground truths and the samples, fit the estimators
+  compared in the paper, and produce its figures, table and in-text numbers.
+  The PCSS estimator itself is implemented in the Julia package
+  PartialCorrelationSpikeSlab.jl (doi:10.5281/zenodo.24663488), and the
+  ground truths and estimates are archived at doi:10.5281/zenodo.24574158.
+authors:
+  - given-names: Bautista
+    family-names: Arenaza
+    affiliation: "CONICET, Centro Atómico Bariloche and Instituto Balseiro, Argentina"
+    orcid: "https://orcid.org/0009-0002-6354-725X"
+repository-code: "https://github.com/bautistaarenaza/PCSS-paper"
+license: MIT
+keywords:
+  - Gaussian graphical model
+  - partial correlation
+  - spike-and-slab prior
+  - reproducibility
