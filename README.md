@@ -9,7 +9,8 @@ figures, the table and the numbers quoted in the text of
 
 The PCSS estimator itself is implemented in the Julia package
 [PartialCorrelationSpikeSlab.jl](https://github.com/bautistaarenaza/PartialCorrelationSpikeSlab.jl)
-(version 0.1.0, archived at TODO-DOI), which this repository uses as a
+(version 0.1.0, archived at
+[doi:10.5281/zenodo.24663488](https://doi.org/10.5281/zenodo.24663488)), which this repository uses as a
 dependency.
 
 ## Contents
