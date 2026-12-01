@@ -5,7 +5,7 @@ figures, the table and the numbers quoted in the text of
 
 > B. Arenaza, I. Samengo and S. Risau-Gusman. *A Partial Correlation
 > Spike-and-Slab Estimator for Sparse Gaussian Graphical Models.* arXiv
-> preprint, arXiv:TODO.
+> preprint [arXiv:2611.41577](https://arxiv.org/abs/2611.41577), 2026.
 
 The PCSS estimator itself is implemented in the Julia package
 [PartialCorrelationSpikeSlab.jl](https://github.com/bautistaarenaza/PartialCorrelationSpikeSlab.jl)
@@ -42,7 +42,7 @@ by the user. They are not part of the repository; see [Data](#data).
 
 ## Map from the paper to the code
 
-Figure and table numbers refer to the arXiv version.
+Figure and table numbers refer to version 1 of the arXiv preprint.
 
 | Paper | Output | Script | Needs |
 |---|---|---|---|
