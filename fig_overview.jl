@@ -63,7 +63,8 @@ const HOLLOW_STROKE = 0.7          # outline width of hollow markers (pt)
 # styling (as in fig_pr_main.jl)
 const FIG_SIZE = (504, 220)        # in pt (7 in wide)
 const FONTSIZE = 10
-const LINE_ALPHA = 0.45            # opacity of the lines joining the points
+const LINE_ALPHA = 0.3             # opacity of the lines joining the points
+const MARKERSIZE = 6               # marker size
 const BAND_ALPHA = 0.12            # opacity of the bands
 const FRAME_W = 0.6                # axis frame line width (pt)
 const TICK_W = 0.6                 # tick line width (pt)
@@ -211,7 +212,7 @@ function draw_curve!(ax, x, y, lo, hi, color, marker; hollow=falses(length(x)))
     any(ok) && band!(ax, x[ok], lo[ok], hi[ok]; color=(color, BAND_ALPHA))
   end
   lines!(ax, x, y; color=(color, LINE_ALPHA), linewidth=1.2)
-  scatter_hollow!(ax, x, y, hollow, color, marker, 5)
+  scatter_hollow!(ax, x, y, hollow, color, marker, MARKERSIZE)
   return nothing
 end
 
@@ -272,7 +273,7 @@ function fig_overview(; structure=STRUCTURE, degree=DEGREE, signal=SIGNAL, n_ran
   ylims!(axr, -0.03, 1.03)
 
   elems = [[LineElement(color=(COLORS[k], LINE_ALPHA), linewidth=1.2),
-    MarkerElement(color=COLORS[k], marker=MARKERS[k], markersize=5)]
+    MarkerElement(color=COLORS[k], marker=MARKERS[k], markersize=MARKERSIZE)]
            for k in eachindex(methods)]
   Legend(fig[1, 1:2], elems, last.(methods); orientation=:horizontal, nbanks=LEGEND_BANKS,
     framevisible=false, tellwidth=false, tellheight=true, padding=(0, 0, 0, 0),

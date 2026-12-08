@@ -53,6 +53,9 @@ const METHODS = [
 # same colours and markers as in fig_overview.jl
 const COLORS = Makie.wong_colors()[[1, 5, 2, 3]]
 const MARKERS = [:circle, :diamond, :rect, :utriangle]
+# drawing order: the two PCSS variants last, so their curves lie on top
+# (the legend keeps the order of METHODS)
+const DRAW_ORDER = [3:length(METHODS); 1:2]
 
 # signal_rank = k of r* = (k/5) r_max, n_anchor = n of the r* row, and
 # n_min, n_max bound the n row
@@ -81,7 +84,8 @@ const PANEL_RATIO = (3, 2)         # heights of the recall and precision panels
 # styling
 const FIG_SIZE = (504, 400)        # in pt (7 in wide)
 const FONTSIZE = 10
-const LINE_ALPHA = 0.45            # opacity of the lines joining the points
+const LINE_ALPHA = 0.3             # opacity of the lines joining the points
+const MARKERSIZE = 6               # marker size (precision panels use MARKERSIZE - 1)
 const BAND_ALPHA = 0.10            # opacity of the bands
 const FRAME_W = 0.6                # axis frame line width (pt)
 const TICK_W = 0.6                 # tick line width (pt)
@@ -294,10 +298,10 @@ function draw_method!(axr, axp, x, d, color, marker, label)
   prec = [r.prec for r in d]
   gapped_band!(axr, x, [r.rec_lo for r in d], [r.rec_hi for r in d], color)
   lines!(axr, x, rec; color=(color, LINE_ALPHA), linewidth=1.2)
-  scatter!(axr, x, rec; color=color, marker=marker, markersize=5)
+  scatter!(axr, x, rec; color=color, marker=marker, markersize=MARKERSIZE)
   gapped_band!(axp, x, plot_prec.([r.prec_lo for r in d]), plot_prec.([r.prec_hi for r in d]), color)
   lines!(axp, x, plot_prec.(prec); color=(color, LINE_ALPHA), linewidth=1.0)
-  scatter_hollow!(axp, x, plot_prec.(prec), few(d), color, marker, 4)
+  scatter_hollow!(axp, x, plot_prec.(prec), few(d), color, marker, MARKERSIZE - 1)
   low = filter(v -> isfinite(v) && v < PREC_FLOOR, prec)
   isempty(low) || @info "precision below the panel floor, off the panel" label minimum(low)
   return nothing
@@ -401,7 +405,8 @@ function fig_pr_main(; config=nothing, outfile=nothing, est_dir=EST_DIR, truths_
         vlines!(ax, [xa]; color=:gray60, linestyle=:dot, linewidth=0.6)
       end
     end
-    for (k, (pref, lab)) in enumerate(METHODS)
+    for k in DRAW_ORDER
+      pref, lab = METHODS[k]
       sl = data[s][pref]
       sl === nothing && continue
       d = getfield(sl, var)
@@ -412,7 +417,7 @@ function fig_pr_main(; config=nothing, outfile=nothing, est_dir=EST_DIR, truths_
   end
 
   elems = [[LineElement(color=(COLORS[k], LINE_ALPHA), linewidth=1.2),
-    MarkerElement(color=COLORS[k], marker=MARKERS[k], markersize=5)]
+    MarkerElement(color=COLORS[k], marker=MARKERS[k], markersize=MARKERSIZE)]
            for k in eachindex(METHODS)]
   Legend(fig[1, 1:length(STRUCTURES)], elems, last.(METHODS); orientation=:horizontal,
     framevisible=false, tellwidth=false, tellheight=true, padding=(0, 0, 0, 0))
