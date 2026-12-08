@@ -22,7 +22,8 @@ make_figures.jl               produces every figure, the table and the in-text n
 fig_*.jl                      one script per figure (see the map below)
 tab_thresholds.jl             the table of thresholds (Table 1)
 figs/                         output of the figure scripts; also holds
-                              gamma_forest_n64_p256_q0.05.csv, the values of Figure 6
+                              gamma_forest_n64_p256_q0.05.csv and gamma_m_p256_q0.05.csv,
+                              the values of Figures 5 and 6
 benchmarks/
   structures.jl               random graph models and ground truths
   gen_data.jl                 ground truths (truths/) and samples (data/)
@@ -42,19 +43,20 @@ by the user. They are not part of the repository; see [Data](#data).
 
 ## Map from the paper to the code
 
-Figure and table numbers refer to version 1 of the arXiv preprint.
+Figure and table numbers refer to version 2 of the arXiv preprint.
 
 | Paper | Output | Script | Needs |
 |---|---|---|---|
 | Figure 1 (the four graphs of Table 1) | drawn in TikZ in the LaTeX source | none | |
 | Table 1 (thresholds of the weak-coupling and irrepresentability conditions) | printed | `tab_thresholds.jl` | nothing |
-| Figure 2 (degrees and clustering of the ground truths) | `figs/truths_d17p5.pdf` | `fig_truths.jl` | `truths/` |
-| Figure 3 (overview, Erdős–Rényi, ⟨d⟩ = 17.5) | `figs/overview_er_d17p5_r0p1053.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
-| Figure 4 (precision and recall of PCSS, NR (MB) and MCP, ⟨d⟩ = 2) | `figs/pr_main_d2.pdf` | `fig_pr_main.jl` | `truths/`, `estimations/` |
-| Figure 5 (a configuration, appendix) | drawn in TikZ in the LaTeX source | none | |
-| Figure 6 (γ_q against m̄, appendix) | `figs/gamma_forest_n64_p256_q0.05.pdf` | `fig_gamma_forest.jl` | `figs/gamma_forest_n64_p256_q0.05.csv` (shipped), or about 4 minutes to recompute with `--recompute` |
-| Figures 7–11 (overview, other models and ⟨d⟩, appendix) | `figs/overview_{er,torus,pa}_d2_*.pdf`, `figs/overview_{torus,pa}_d17p5_*.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
-| Figure 12 (as Figure 4, ⟨d⟩ = 17.5, appendix) | `figs/pr_main_d17p5.pdf` | `fig_pr_main.jl` | `truths/`, `estimations/` |
+| Figure 2 (overview, Erdős–Rényi, ⟨d⟩ = 17.5) | `figs/overview_er_d17p5_r0p1053.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
+| Figure 3 (precision and recall of PCSS, NR (MB) and MCP, ⟨d⟩ = 2) | `figs/pr_main_d2.pdf` | `fig_pr_main.jl` | `truths/`, `estimations/` |
+| Figure 4 (a configuration, appendix) | drawn in TikZ in the LaTeX source | none | |
+| Figure 5 (γ_q against m̄ for several d̄, appendix) | `figs/gamma_forest_n64_p256_q0.05.pdf` | `fig_gamma_forest.jl` | `figs/gamma_forest_n64_p256_q0.05.csv` (shipped), or about 4 minutes to recompute with `--recompute` |
+| Figure 6 (γ_q against m̄ for several n, appendix) | `figs/gamma_m_p256_q0.05.pdf` | `fig_gamma_m.jl` | `figs/gamma_m_p256_q0.05.csv` (shipped), or recompute with `--recompute` |
+| Figure 7 (degrees and clustering of the ground truths, appendix) | `figs/truths_d17p5.pdf` | `fig_truths.jl` | `truths/` |
+| Figures 8–12 (overview, other models and ⟨d⟩, appendix) | `figs/overview_{er,torus,pa}_d2_*.pdf`, `figs/overview_{torus,pa}_d17p5_*.pdf` | `fig_overview.jl` | `truths/`, `estimations/` |
+| Figure 13 (as Figure 3, ⟨d⟩ = 17.5, appendix) | `figs/pr_main_d17p5.pdf` | `fig_pr_main.jl` | `truths/`, `estimations/` |
 | Numbers in the text of the simulations section, of the appendix on the other figures, and of the comparison of d̄ = 1 and d̄ = 2 in the appendix on γ_q | printed | `benchmarks/pr_table.jl`, then `benchmarks/paper_numbers.jl` | `pr_table.csv` (shipped), or `truths/` and `estimations/` to recompute it |
 
 `julia make_figures.jl` runs all of these, and skips, with a message, the
@@ -100,7 +102,7 @@ julia make_figures.jl
 This produces every figure, prints Table 1, recomputes `benchmarks/pr_table.csv`
 and prints the numbers quoted in the text. It takes about 4 minutes.
 
-Without them, `julia make_figures.jl` still produces Table 1, Figure 6 and the
+Without them, `julia make_figures.jl` still produces Table 1, Figures 5 and 6 and the
 in-text numbers (from the shipped `pr_table.csv`).
 
 ### From scratch
