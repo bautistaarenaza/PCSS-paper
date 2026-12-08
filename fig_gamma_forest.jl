@@ -40,6 +40,7 @@ const YLIMS = (35.5, 89)           # chosen for n = 64, p = 256 (nothing = autom
 const FIG_SIZE = (330, 215)        # in pt
 const FONTSIZE = 9
 const COLORS = Makie.wong_colors()[[1, 2, 3, 4]]
+const MARKERS = [:circle, :rect, :utriangle, :dtriangle]  # one per d̄ in D̄S (d̄ = m̄ uses :diamond)
 const FRAME_W = 0.6
 const TICK_W = 0.6
 const TICK_LEN = 2.5
@@ -158,10 +159,10 @@ function fig_gamma_forest(n::Int, p::Int; q::Float64=0.05, m̄s=1:10, d̄s=D̄S,
   for (k, (label, _, mv, γv)) in enumerate(curves)
     if k == length(curves)                     # d̄ = m̄
       scatterlines!(ax, mv, γv; color=:black, linewidth=1, marker=:diamond,
-        markersize=6, label=label)
+        markersize=7.5, label=label)
     else
       scatterlines!(ax, mv, γv; color=COLORS[k], linewidth=1.2, linestyle=:dot,
-        marker=:rect, markersize=5, label=label)
+        marker=MARKERS[mod1(k, length(MARKERS))], markersize=6.5, label=label)
     end
   end
   hlines!(ax, [2 * sqrt(n * log(p))]; color=:gray50, linestyle=:dash, linewidth=0.8,
