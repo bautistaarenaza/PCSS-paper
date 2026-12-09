@@ -43,7 +43,7 @@ by the user. They are not part of the repository; see [Data](#data).
 
 ## Map from the paper to the code
 
-Figure and table numbers refer to version 2 of the arXiv preprint.
+Figure and table numbers refer to version 3 of the arXiv preprint.
 
 | Paper | Output | Script | Needs |
 |---|---|---|---|
